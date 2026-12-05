@@ -1,0 +1,156 @@
+name: Android TV Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Release notes (optional)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: arc-launcher-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ARC_KEYSTORE_BASE64: ${{ secrets.ARC_KEYSTORE_BASE64 }}
+      ARC_KEY_ALIAS: ${{ secrets.ARC_KEY_ALIAS }}
+      ARC_STORE_PASSWORD: ${{ secrets.ARC_STORE_PASSWORD }}
+      ARC_KEY_PASSWORD: ${{ secrets.ARC_KEY_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read app version
+        id: version
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName\s*=.*"\K[^"]+' app/build.gradle.kts | tail -n 1)
+          VERSION_CODE=$(grep -oP 'versionCode\s*=.*\?:\s*\K[0-9]+' app/build.gradle.kts | tail -n 1)
+          TAG="v${VERSION_NAME}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Building release Arc TV Launcher ${VERSION_NAME} (${VERSION_CODE})"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Ensure Android SDK packages
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::Preinstalled Android SDK not found"
+            exit 1
+          fi
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          MISSING=()
+          [ -d "$SDK/platform-tools" ] || MISSING+=("platform-tools")
+          [ -d "$SDK/platforms/android-35" ] || MISSING+=("platforms;android-35")
+          [ -d "$SDK/build-tools/35.0.0" ] || MISSING+=("build-tools;35.0.0")
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "Installing missing Android SDK packages: ${MISSING[*]}"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --install "${MISSING[@]}" >/dev/null
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Restore optional release keystore
+        run: |
+          if [ -n "${ARC_KEYSTORE_BASE64:-}" ] && [ -n "${ARC_KEY_ALIAS:-}" ] && [ -n "${ARC_STORE_PASSWORD:-}" ] && [ -n "${ARC_KEY_PASSWORD:-}" ]; then
+            umask 077
+            mkdir -p "$HOME/.config/arc"
+            printf '%s' "$ARC_KEYSTORE_BASE64" | base64 --decode > "$HOME/.config/arc/release.jks"
+            echo "ARC_KEYSTORE=$HOME/.config/arc/release.jks" >> "$GITHUB_ENV"
+            echo "Release keystore restored."
+          else
+            echo "Release keystore secrets not set; release APK will be signed with debug key for direct sideloading."
+          fi
+
+      - name: Run unit tests and assemble Release APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace --no-daemon
+
+      - name: Prepare named Release APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/arc-tv-launcher-v${{ steps.version.outputs.version_name }}-release.apk"
+          sha256sum dist/*.apk > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arc-tv-launcher-release-apk
+          path: |
+            dist/arc-tv-launcher-*-release.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Upload unit test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release
+        env:
+          NOTES: ${{ inputs.notes }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          APK="dist/arc-tv-launcher-v${VERSION_NAME}-release.apk"
+          SHA256=$(sha256sum "$APK" | awk '{print $1}')
+          DEFAULT_NOTES="Apple TV (tvOS)-inspired Android TV Launcher crafted for the Lumio Arc 7 projector.
+
+          ### Highlights
+          - Dynamic full-bleed Top Shelf with live Jellyfin Continue Watching & 1-click resume
+          - 6-column floating frosted Top Row Dock + 6-column All Apps Grid with tvOS spring focus elevation & specular edge rims
+          - Adaptive 16:9 artwork synthesis for every sideloaded & Leanback app
+          - tvOS-style right-side Control Center drawer (Clock, Wi-Fi, Bluetooth, Sleep/Ambient, TV Settings, Hidden Apps, Self-Updater)
+          - Long-press OK App Options (Pin/Unpin, Live D-pad Reorder Mode, Hide, App Info, Uninstall)"
+          RELEASE_NOTES="${NOTES:-$DEFAULT_NOTES}"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "${{ github.repository }}" --clobber "$APK" dist/SHA256SUMS.txt
+          else
+            gh release create "$TAG" \
+              -R "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --latest \
+              --title "Arc TV Launcher ${VERSION_NAME} (${VERSION_CODE})" \
+              --notes "${RELEASE_NOTES}
+
+          ### Install on Lumio Arc 7 via ADB
+          \`\`\`bash
+          adb connect 192.168.0.19:5555
+          adb install -r $(basename "$APK")
+          adb shell cmd package set-home-activity com.neekhar.projectortvlauncher/.MainActivity
+          \`\`\`
+
+          SHA-256: \`${SHA256}\`" \
+              "$APK" \
+              dist/SHA256SUMS.txt
+          fi

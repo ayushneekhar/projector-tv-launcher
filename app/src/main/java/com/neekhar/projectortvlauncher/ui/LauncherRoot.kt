@@ -576,6 +576,8 @@ fun LauncherRoot(container: LauncherContainer) {
                 hiddenAppsCount = uiState.hiddenApps.size,
                 ambientScreensaverEnabled = uiState.ambientScreensaverEnabled,
                 updateState = updateState,
+                onAutoFocus = viewModel::launchAutoFocus,
+                onAutoKeystone = viewModel::launchAutoKeystone,
                 onSleepAmbient = viewModel::enterAmbientScreensaver,
                 onOpenWifi = viewModel::openWifiSettings,
                 onOpenBluetooth = viewModel::openBluetoothSettings,

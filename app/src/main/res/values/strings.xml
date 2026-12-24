@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Arc</string>
+    <string name="remote_settings_hook_label">Arc Remote Settings Hook</string>
+    <string name="accessibility_service_description">Routes the hardware Settings button on the Lumio Arc 7 remote directly to Android TV Settings.</string>
 </resources>

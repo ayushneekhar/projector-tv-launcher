@@ -22,6 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Movie
@@ -69,6 +71,8 @@ fun ControlCenterDrawer(
     hiddenAppsCount: Int,
     ambientScreensaverEnabled: Boolean,
     updateState: ApkUpdateState,
+    onAutoFocus: () -> Unit,
+    onAutoKeystone: () -> Unit,
     onSleepAmbient: () -> Unit,
     onOpenWifi: () -> Unit,
     onOpenBluetooth: () -> Unit,
@@ -150,8 +154,31 @@ fun ControlCenterDrawer(
 
             GlassDivider()
 
-            // 2x2 Quick Controls Grid
+            // Quick Controls Grid (Projector Calibration + System)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ControlCenterQuickTile(
+                        title = "Auto Focus",
+                        subtitle = "Lens Calibration",
+                        icon = Icons.Rounded.CenterFocusStrong,
+                        active = false,
+                        onClick = onAutoFocus,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(firstFocusRequester),
+                    )
+                    ControlCenterQuickTile(
+                        title = "Auto Keystone",
+                        subtitle = "Screen Align",
+                        icon = Icons.Rounded.CropFree,
+                        active = false,
+                        onClick = onAutoKeystone,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -162,9 +189,7 @@ fun ControlCenterDrawer(
                         icon = Icons.Rounded.Bedtime,
                         active = false,
                         onClick = onSleepAmbient,
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(firstFocusRequester),
+                        modifier = Modifier.weight(1f),
                     )
                     ControlCenterQuickTile(
                         title = "Wi-Fi",

@@ -17,6 +17,7 @@ import com.neekhar.projectortvlauncher.data.apps.LauncherAppOrganizer
 import com.neekhar.projectortvlauncher.data.jellyfin.JellyfinTopShelfParser
 import com.neekhar.projectortvlauncher.data.jellyfin.TopShelfMediaItem
 import com.neekhar.projectortvlauncher.data.jellyfin.TopShelfResult
+import com.neekhar.projectortvlauncher.data.system.ProjectorCalibration
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -480,6 +481,20 @@ class LauncherViewModel(
             container.preferences.setAmbientScreensaverEnabled(next)
         }
         showToast(if (next) "Ambient screensaver enabled (5 min)" else "Ambient screensaver disabled")
+    }
+
+    fun launchAutoFocus() {
+        closeOverlay()
+        if (!container.appRepository.launchProjectorCalibration(ProjectorCalibration.autoFocusTarget)) {
+            showToast("Auto Focus is unavailable on this device")
+        }
+    }
+
+    fun launchAutoKeystone() {
+        closeOverlay()
+        if (!container.appRepository.launchProjectorCalibration(ProjectorCalibration.autoKeystoneTarget)) {
+            showToast("Auto Keystone is unavailable on this device")
+        }
     }
 
     fun openWifiSettings() {

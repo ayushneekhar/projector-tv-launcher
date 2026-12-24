@@ -12,6 +12,9 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.neekhar.projectortvlauncher.data.system.ActivityTarget
+import com.neekhar.projectortvlauncher.data.system.ProjectorCalibration
+import com.neekhar.projectortvlauncher.service.RemoteKeyHookPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -139,6 +142,14 @@ class AppRepository(
         }.getOrDefault(false)
     }
 
+    fun launchProjectorCalibration(target: ActivityTarget): Boolean {
+        val intent = ProjectorCalibration.buildLaunchIntent(target)
+        return runCatching {
+            appContext.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun openSystemSettings(action: String): Boolean {
         val intent = Intent(action).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -152,7 +163,20 @@ class AppRepository(
                     Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
                 true
-            }.getOrDefault(false)
+            }.getOrElse {
+                runCatching {
+                    appContext.startActivity(
+                        Intent(Intent.ACTION_MAIN).apply {
+                            component = ComponentName(
+                                RemoteKeyHookPolicy.TV_SETTINGS_PACKAGE,
+                                RemoteKeyHookPolicy.TV_SETTINGS_MAIN_ACTIVITY,
+                            )
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        },
+                    )
+                    true
+                }.getOrDefault(false)
+            }
         }
     }
 

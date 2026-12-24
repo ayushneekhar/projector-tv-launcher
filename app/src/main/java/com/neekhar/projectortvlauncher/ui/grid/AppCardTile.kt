@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -85,6 +84,7 @@ fun AppCardTile(
     onReorderMove: (GridDirection) -> Unit,
     onFinishReorder: () -> Unit,
     modifier: Modifier = Modifier,
+    showLabel: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
@@ -127,16 +127,6 @@ fun AppCardTile(
         targetValue = if (isElevated) 18.dp else 0.dp,
         animationSpec = tween(durationMillis = 160),
         label = "tileShadow",
-    )
-    val titleAlpha by animateFloatAsState(
-        targetValue = if (isElevated) 1f else 0f,
-        animationSpec = tween(durationMillis = 150),
-        label = "tileLabelAlpha",
-    )
-    val titleOffsetDp by animateDpAsState(
-        targetValue = if (isElevated) 0.dp else 4.dp,
-        animationSpec = tween(durationMillis = 150),
-        label = "tileLabelOffset",
     )
 
     val cardShape = remember { RoundedCornerShape(ArcMetrics.CardCornerRadius) }
@@ -261,7 +251,6 @@ fun AppCardTile(
 
                     false
                 }
-                .focusable(interactionSource = interactionSource)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -333,24 +322,53 @@ fun AppCardTile(
             }
         }
 
-        Spacer(Modifier.height(7.dp))
-
-        // Minimalist tvOS focus-only title reveal beneath the lifted card
-        Text(
-            text = if (isReordering) "Move · ${app.label}" else app.label,
-            color = if (isReordering) ArcColors.accent else ArcColors.textPrimary,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp)
-                .graphicsLayer {
-                    alpha = titleAlpha
-                    translationY = with(density) { titleOffsetDp.toPx() }
-                },
-        )
+        if (showLabel) {
+            Spacer(Modifier.height(7.dp))
+            AppCardLabel(
+                app = app,
+                visible = isElevated,
+                isReordering = isReordering,
+            )
+        }
     }
+}
+
+/**
+ * Minimalist tvOS focus-only title reveal. Rendered inside [AppCardTile] for the App Grid,
+ * or hoisted beneath the Floating Dock glass capsule so the capsule hugs the 16:9 tiles.
+ */
+@Composable
+fun AppCardLabel(
+    app: InstalledApp,
+    visible: Boolean,
+    isReordering: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val titleAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "tileLabelAlpha",
+    )
+    val titleOffsetDp by animateDpAsState(
+        targetValue = if (visible) 0.dp else 4.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "tileLabelOffset",
+    )
+    Text(
+        text = if (isReordering) "Move · ${app.label}" else app.label,
+        color = if (isReordering) ArcColors.accent else ArcColors.textPrimary,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp)
+            .graphicsLayer {
+                alpha = titleAlpha
+                translationY = with(density) { titleOffsetDp.toPx() }
+            },
+    )
 }

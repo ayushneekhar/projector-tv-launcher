@@ -29,7 +29,7 @@ Download the latest release APK from [GitHub Releases](https://github.com/ayushn
 
 ```bash
 adb connect 192.168.0.19:5555
-adb install -r arc-tv-launcher-v1.0.0-release.apk
+adb install -r arc-tv-launcher-v1.0.1-release.apk
 adb shell cmd package set-home-activity com.neekhar.projectortvlauncher/.MainActivity
 ```
 

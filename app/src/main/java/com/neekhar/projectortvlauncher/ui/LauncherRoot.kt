@@ -9,7 +9,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -41,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -60,6 +64,7 @@ import com.neekhar.projectortvlauncher.core.theme.ArcColors
 import com.neekhar.projectortvlauncher.core.theme.ArcMetrics
 import com.neekhar.projectortvlauncher.core.ui.AmbientScreensaverOverlay
 import com.neekhar.projectortvlauncher.core.ui.FocusNavigationMath
+import com.neekhar.projectortvlauncher.core.ui.LauncherBringIntoViewSpec
 import com.neekhar.projectortvlauncher.core.ui.requestFocusWithRetry
 import com.neekhar.projectortvlauncher.core.update.ApkRelease
 import com.neekhar.projectortvlauncher.core.update.ApkUpdateState
@@ -76,6 +81,7 @@ import com.neekhar.projectortvlauncher.ui.topshelf.TopShelfForegroundStage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LauncherRoot(container: LauncherContainer) {
     val context = LocalContext.current
@@ -99,6 +105,17 @@ fun LauncherRoot(container: LauncherContainer) {
     val idleStage by container.idleTracker.stage.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
+    // Measured Top Shelf height so the scroll spec can glide back to the top even when the
+    // Top Shelf item itself has scrolled out of the viewport.
+    var topShelfHeightPx by remember { mutableIntStateOf(0) }
+    val homeBringIntoViewSpec = remember(listState) {
+        LauncherBringIntoViewSpec(
+            listState = listState,
+            topSectionKeys = setOf(TOP_SHELF_ITEM_KEY, DOCK_ITEM_KEY),
+            firstItemHeightPx = { topShelfHeightPx },
+            pivotFraction = HOME_SCROLL_PIVOT_FRACTION,
+        )
+    }
     val statusPillRequester = remember { FocusRequester() }
     val topShelfFirstRequester = remember { FocusRequester() }
     val jellyfinLinkButtonRequester = remember { FocusRequester() }
@@ -356,138 +373,143 @@ fun LauncherRoot(container: LauncherContainer) {
                     )
                 }
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 52.dp),
-                ) {
-                    // 1. Dynamic Top Shelf Stage (~52-54% viewport height)
-                    item(key = "top_shelf_stage") {
-                        TopShelfForegroundStage(
-                            focusedDockApp = uiState.focusedDockApp,
-                            jellyfinConnection = uiState.jellyfinConnection,
-                            jellyfinItems = uiState.jellyfinItems,
-                            isLoadingJellyfin = uiState.isLoadingJellyfin,
-                            activeTopShelfIndex = uiState.activeTopShelfIndex,
-                            topShelfFirstRequester = topShelfFirstRequester,
-                            linkButtonRequester = jellyfinLinkButtonRequester,
-                            statusPillRequester = statusPillRequester,
-                            dockReturnRequester = activeDockReturnRequester,
-                            onTopShelfItemFocused = viewModel::onTopShelfItemFocused,
-                            onTopShelfItemClick = viewModel::launchTopShelfItem,
-                            onOpenJellyfinSetup = viewModel::openJellyfinSetup,
-                        )
-                    }
-
-                    // 2. Floating Frosted 6-Slot Top Row Dock
-                    if (uiState.dockApps.isNotEmpty()) {
-                        item(key = "floating_dock_row") {
-                            FloatingDockRow(
-                                dockApps = uiState.dockApps,
-                                gridCount = uiState.gridApps.size,
-                                cacheEpoch = uiState.cacheEpoch,
-                                reorderingPackage = uiState.reorderingPackage,
-                                dockRequesters = dockRequesters,
-                                gridFirstRowRequesters = gridFirstRowRequesters,
-                                upFocusRequester = dockUpRequester,
-                                onAppFocused = { app, col ->
-                                    lastFocusedDockCol = col
-                                    viewModel.onDockAppFocused(app)
-                                    if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                                        scope.launch { listState.animateScrollToItem(0) }
-                                    }
-                                },
-                                onAppClick = viewModel::launchApp,
-                                onAppLongClick = viewModel::openContextMenu,
-                                onReorderMove = { dir -> viewModel.moveReorderingApp(dir) },
-                                onFinishReorder = viewModel::finishReorder,
-                            )
-                        }
-                    }
-
-                    // 3. Clean Spatial Separator & All Apps Header
-                    if (uiState.gridApps.isNotEmpty()) {
-                        item(key = "apps_grid_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        start = ArcMetrics.SafeHorizontal,
-                                        end = ArcMetrics.SafeHorizontal,
-                                        top = 24.dp,
-                                        bottom = 12.dp,
-                                    ),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "APPS",
-                                    color = ArcColors.textFaint,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 1.6.sp,
-                                )
-                                Text(
-                                    text = "${uiState.gridApps.size + uiState.dockApps.size} installed",
-                                    color = ArcColors.textFaint.copy(alpha = 0.7f),
-                                    fontSize = 11.5.sp,
+                // Default spec is kept for nested scrollers (Top Shelf LazyRow) inside the list
+                val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
+                CompositionLocalProvider(LocalBringIntoViewSpec provides homeBringIntoViewSpec) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 52.dp),
+                    ) {
+                        // 1. Dynamic Top Shelf Stage (~52-54% viewport height)
+                        item(key = TOP_SHELF_ITEM_KEY) {
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides defaultBringIntoViewSpec) {
+                                TopShelfForegroundStage(
+                                    focusedDockApp = uiState.focusedDockApp,
+                                    jellyfinConnection = uiState.jellyfinConnection,
+                                    jellyfinItems = uiState.jellyfinItems,
+                                    isLoadingJellyfin = uiState.isLoadingJellyfin,
+                                    activeTopShelfIndex = uiState.activeTopShelfIndex,
+                                    topShelfFirstRequester = topShelfFirstRequester,
+                                    linkButtonRequester = jellyfinLinkButtonRequester,
+                                    statusPillRequester = statusPillRequester,
+                                    dockReturnRequester = activeDockReturnRequester,
+                                    onTopShelfItemFocused = viewModel::onTopShelfItemFocused,
+                                    onTopShelfItemClick = viewModel::launchTopShelfItem,
+                                    onOpenJellyfinSetup = viewModel::openJellyfinSetup,
+                                    modifier = Modifier.onSizeChanged { topShelfHeightPx = it.height },
                                 )
                             }
                         }
 
-                        // 4. 6-Column All Apps Grid (aligned cleanly with Floating Dock columns)
-                        itemsIndexed(
-                            items = gridRows,
-                            key = { rowIndex, rowApps ->
-                                "grid_row_${rowIndex}_${rowApps.firstOrNull()?.packageName.orEmpty()}"
-                            },
-                        ) { rowIndex, rowApps ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        start = ArcMetrics.SafeHorizontal,
-                                        end = ArcMetrics.SafeHorizontal,
-                                        bottom = 14.dp,
-                                    ),
-                                horizontalArrangement = Arrangement.spacedBy(ArcMetrics.ColumnGap),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                for (col in 0 until ArcMetrics.GridColumns) {
-                                    val app = rowApps.getOrNull(col)
-                                    if (app != null) {
-                                        val globalIndex = rowIndex * ArcMetrics.GridColumns + col
-                                        val isTopRow = FocusNavigationMath.isTopGridRow(globalIndex)
-                                        val upDockIdx = if (isTopRow) {
-                                            FocusNavigationMath.gridFirstRowIndexToDockColumn(
-                                                gridIndex = globalIndex,
-                                                dockCount = uiState.dockApps.size,
+                        // 2. Floating Frosted 6-Slot Top Row Dock
+                        if (uiState.dockApps.isNotEmpty()) {
+                            item(key = DOCK_ITEM_KEY) {
+                                FloatingDockRow(
+                                    dockApps = uiState.dockApps,
+                                    gridCount = uiState.gridApps.size,
+                                    cacheEpoch = uiState.cacheEpoch,
+                                    reorderingPackage = uiState.reorderingPackage,
+                                    dockRequesters = dockRequesters,
+                                    gridFirstRowRequesters = gridFirstRowRequesters,
+                                    upFocusRequester = dockUpRequester,
+                                    onAppFocused = { app, col ->
+                                        lastFocusedDockCol = col
+                                        viewModel.onDockAppFocused(app)
+                                        // Glide back to the top is handled by homeBringIntoViewSpec
+                                    },
+                                    onAppClick = viewModel::launchApp,
+                                    onAppLongClick = viewModel::openContextMenu,
+                                    onReorderMove = { dir -> viewModel.moveReorderingApp(dir) },
+                                    onFinishReorder = viewModel::finishReorder,
+                                )
+                            }
+                        }
+
+                        // 3. Clean Spatial Separator & All Apps Header
+                        if (uiState.gridApps.isNotEmpty()) {
+                            item(key = "apps_grid_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            start = ArcMetrics.SafeHorizontal,
+                                            end = ArcMetrics.SafeHorizontal,
+                                            top = 24.dp,
+                                            bottom = 12.dp,
+                                        ),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "APPS",
+                                        color = ArcColors.textFaint,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 1.6.sp,
+                                    )
+                                    Text(
+                                        text = "${uiState.gridApps.size + uiState.dockApps.size} installed",
+                                        color = ArcColors.textFaint.copy(alpha = 0.7f),
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
+                            }
+
+                            // 4. 6-Column All Apps Grid (aligned cleanly with Floating Dock columns)
+                            itemsIndexed(
+                                items = gridRows,
+                                key = { rowIndex, rowApps ->
+                                    "grid_row_${rowIndex}_${rowApps.firstOrNull()?.packageName.orEmpty()}"
+                                },
+                            ) { rowIndex, rowApps ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            start = ArcMetrics.SafeHorizontal,
+                                            end = ArcMetrics.SafeHorizontal,
+                                            bottom = 14.dp,
+                                        ),
+                                    horizontalArrangement = Arrangement.spacedBy(ArcMetrics.ColumnGap),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    for (col in 0 until ArcMetrics.GridColumns) {
+                                        val app = rowApps.getOrNull(col)
+                                        if (app != null) {
+                                            val globalIndex = rowIndex * ArcMetrics.GridColumns + col
+                                            val isTopRow = FocusNavigationMath.isTopGridRow(globalIndex)
+                                            val upDockIdx = if (isTopRow) {
+                                                FocusNavigationMath.gridFirstRowIndexToDockColumn(
+                                                    gridIndex = globalIndex,
+                                                    dockCount = uiState.dockApps.size,
+                                                )
+                                            } else {
+                                                null
+                                            }
+                                            val upDockRequester = upDockIdx?.let { dockRequesters.getOrNull(it) }
+
+                                            AppCardTile(
+                                                app = app,
+                                                cacheEpoch = uiState.cacheEpoch,
+                                                focusRequester = requesterFor(app.packageName),
+                                                isReordering = uiState.reorderingPackage == app.packageName,
+                                                onFocused = { viewModel.onGridAppFocused(app) },
+                                                onClick = { viewModel.launchApp(app) },
+                                                onLongClick = { viewModel.openContextMenu(app) },
+                                                onReorderMove = { dir -> viewModel.moveReorderingApp(dir) },
+                                                onFinishReorder = viewModel::finishReorder,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .focusProperties {
+                                                        if (uiState.reorderingPackage == null && upDockRequester != null) {
+                                                            up = upDockRequester
+                                                        }
+                                                    },
                                             )
                                         } else {
-                                            null
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
-                                        val upDockRequester = upDockIdx?.let { dockRequesters.getOrNull(it) }
-
-                                        AppCardTile(
-                                            app = app,
-                                            cacheEpoch = uiState.cacheEpoch,
-                                            focusRequester = requesterFor(app.packageName),
-                                            isReordering = uiState.reorderingPackage == app.packageName,
-                                            onFocused = { viewModel.onGridAppFocused(app) },
-                                            onClick = { viewModel.launchApp(app) },
-                                            onLongClick = { viewModel.openContextMenu(app) },
-                                            onReorderMove = { dir -> viewModel.moveReorderingApp(dir) },
-                                            onFinishReorder = viewModel::finishReorder,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .focusProperties {
-                                                    if (uiState.reorderingPackage == null && upDockRequester != null) {
-                                                        up = upDockRequester
-                                                    }
-                                                },
-                                        )
-                                    } else {
-                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -643,3 +665,9 @@ fun LauncherRoot(container: LauncherContainer) {
         )
     }
 }
+
+private const val TOP_SHELF_ITEM_KEY = "top_shelf_stage"
+private const val DOCK_ITEM_KEY = "floating_dock_row"
+
+/** Grid rows settle ~30% from the top, like tvOS, instead of hugging the bottom edge. */
+private const val HOME_SCROLL_PIVOT_FRACTION = 0.3f

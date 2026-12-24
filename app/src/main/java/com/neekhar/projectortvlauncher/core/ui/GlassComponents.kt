@@ -6,7 +6,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -142,7 +141,6 @@ fun GlassActionButton(
                 brush = specularBorderBrush(focused = focused),
                 shape = shape,
             )
-            .focusable(enabled = enabled, interactionSource = interactionSource)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -252,7 +250,6 @@ fun ControlCenterQuickTile(
                 brush = specularBorderBrush(focused = focused),
                 shape = shape,
             )
-            .focusable(interactionSource = interactionSource)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

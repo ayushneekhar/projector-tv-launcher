@@ -1,5 +1,6 @@
 package com.neekhar.projectortvlauncher.ui.topshelf
 
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -31,6 +32,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import com.neekhar.projectortvlauncher.data.hero.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -77,6 +83,7 @@ fun TopShelfBackdropLayer(
     activeTopShelfIndex: Int,
     cacheEpoch: Int,
     scrollDimFraction: Float,
+    heroArt: String?,
     modifier: Modifier = Modifier,
 ) {
     val isJellyfin = focusedDockApp?.isJellyfin == true
@@ -99,12 +106,13 @@ fun TopShelfBackdropLayer(
         focusedDockApp?.toHeroRequest(cacheEpoch)
     }
 
-    val backdropData: Any? = jellyfinBackdropUrl ?: heroRequest
+    val backdropData: Any? = jellyfinBackdropUrl ?: heroArt ?: heroRequest
     val context = LocalContext.current
     val backdropImageRequest = remember(context, backdropData) {
         backdropData?.let { data ->
             ImageRequest.Builder(context)
                 .data(data)
+                .apply { if (heroArt != null) size(96, 96) }
                 .crossfade(220)
                 .build()
         }
@@ -122,7 +130,7 @@ fun TopShelfBackdropLayer(
             // Synthesized AppHeroBackdrop bitmaps already bake in horizontal + vertical scrims,
             // skipping two full-width GPU alpha passes for non-Jellyfin Dock apps.
             // Jellyfin network backdrops apply cached legibility scrim Brushes via drawWithCache.
-            val imageModifier = if (hasJellyfinBackdrop) {
+            val imageModifier = if (hasJellyfinBackdrop || heroArt != null) {
                 Modifier
                     .fillMaxSize()
                     .drawWithCache {
@@ -174,6 +182,9 @@ fun TopShelfBackdropLayer(
  */
 @Composable
 fun TopShelfForegroundStage(
+    heroes: HeroState,
+    onLaunch: (InstalledApp) -> Unit,
+    onToggle: (String) -> Unit,
     focusedDockApp: InstalledApp?,
     jellyfinConnection: JellyfinConnection,
     jellyfinItems: List<TopShelfMediaItem>,
@@ -223,7 +234,8 @@ fun TopShelfForegroundStage(
                 )
             }
             focusedDockApp != null -> {
-                AmbientAppTopShelfHero(app = focusedDockApp)
+                AppHero(focusedDockApp, heroes, topShelfFirstRequester, statusPillRequester,
+                    dockReturnRequester, onLaunch, onToggle)
             }
         }
     }
@@ -598,38 +610,107 @@ private fun JellyfinEmptyConnectedTopShelf(
 }
 
 @Composable
-private fun AmbientAppTopShelfHero(app: InstalledApp) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = ArcMetrics.SafeHorizontal)
-            .padding(bottom = 30.dp),
-        verticalArrangement = Arrangement.Bottom,
+internal fun AppHero(
+    app: InstalledApp,
+    heroes: HeroState,
+    first: FocusRequester,
+    above: FocusRequester,
+    below: FocusRequester?,
+    launch: (InstalledApp) -> Unit,
+    toggle: (String) -> Unit,
+    compact: Boolean = false,
+) {
+    val pkg = app.packageName
+    val now by produceState(System.currentTimeMillis(), pkg, heroes.history[pkg], heroes.schedule) {
+        do {
+            value = System.currentTimeMillis()
+            kotlinx.coroutines.delay(if (heroes.history[pkg]?.isPlaying == true) 1000L else 15000L)
+        } while (pkg in heroes.history || pkg == F1_PACKAGE)
+    }
+    val kind = heroes.select(pkg, now)
+    val media = heroes.history[pkg]?.takeIf { kind == HeroKind.MEDIA }
+    val race = if (kind == HeroKind.GRAND_PRIX) heroes.schedule.firstOrNull { it.end > now } else null
+    val badge = when {
+        media?.isPlaying == true -> "NOW PLAYING"
+        media != null -> "LAST PLAYED · ${interval(now - media.updatedAtMs)} ago"
+        race != null -> if (now >= race.start) "LIVE NOW · ${race.name}" else
+            "${race.name} · in ${interval(race.start - now)}"
+        kind == HeroKind.OFF_SEASON -> "SEASON COMPLETE"
+        else -> app.categoryLabel.uppercase()
+    }
+    val subtitle = if (race != null) {
+        val local = Instant.ofEpochMilli(race.start).atZone(ZoneId.systemDefault())
+        race.venue + "   ·   " + local.format(DateTimeFormatter.ofPattern("EEE d MMM, HH:mm"))
+    } else if (kind == HeroKind.OFF_SEASON) {
+        "Season finale  ·  " + heroes.schedule.last().race
+    } else media?.subtitle.orEmpty()
+    val navigation = Modifier.focusProperties {
+        up = above
+        if (below != null) down = below
+    }
+    Row(
+        Modifier.fillMaxSize().padding(horizontal = ArcMetrics.SafeHorizontal)
+            .padding(bottom = if (compact) 0.dp else 28.dp),
+        verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Text(
-            text = app.categoryLabel.uppercase(),
-            color = ArcColors.textSecondary,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 1.4.sp,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = app.label,
-            color = ArcColors.textPrimary,
-            fontSize = 32.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.6).sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(0.58f),
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "Press OK to open  ·  Hold OK for options",
-            color = ArcColors.textFaint,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Normal,
-        )
+        if (media == null && race == null) {
+            val context = LocalContext.current
+            val icon by produceState<Pair<String, android.graphics.Bitmap>?>(null, pkg, app.lastUpdateTime) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { pkg to context.packageManager.getApplicationIcon(pkg).toBitmap(192, 192) }.getOrNull()
+                }
+            }
+            AsyncImage(
+                model = icon?.takeIf { it.first == pkg }?.second ?: app.toTileRequest(), contentDescription = null,
+                modifier = Modifier.size(if (compact) 80.dp else 108.dp)
+                    .clip(RoundedCornerShape(20.dp)),
+                contentScale = ContentScale.Fit,
+            )
+        }
+        Column(Modifier.fillMaxWidth(0.72f), verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 7.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.size(7.dp).background(ArcColors.accent, CircleShape))
+                Text(badge, color = ArcColors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp, maxLines = 1)
+            }
+            Text(media?.title ?: race?.race ?: app.label, color = ArcColors.textPrimary,
+                fontSize = if (compact) 20.sp else 31.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) Text(subtitle, color = ArcColors.textSecondary,
+                fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (media != null && media.durationMs > 0) {
+                Box(Modifier.width(300.dp).height(3.dp).background(Color.White.copy(alpha = .22f))) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(media.position(now).toFloat() / media.durationMs)
+                        .background(ArcColors.accent))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                GlassActionButton(
+                    label = when {
+                        pkg == F1_PACKAGE -> "Open F1 TV"
+                        media != null -> "Open ${app.label}"
+                        else -> "Launch"
+                    },
+                    onClick = { launch(app) },
+                    modifier = navigation.focusRequester(first).width(if (media == null) 148.dp else 200.dp),
+                    icon = Icons.Rounded.PlayArrow, tone = GlassButtonTone.PRIMARY,
+                )
+                if (media != null && pkg in heroes.active) {
+                    GlassActionButton(if (media.isPlaying) "Pause" else "Play",
+                        { toggle(pkg) }, navigation.width(110.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun interval(ms: Long): String {
+    val minutes = (ms / 60_000).coerceAtLeast(0)
+    return when {
+        minutes >= 1440 -> "${minutes / 1440}d ${minutes / 60 % 24}h"
+        minutes >= 60 -> "${minutes / 60}h ${minutes % 60}m"
+        minutes == 0L -> "<1m"
+        else -> "${minutes}m"
     }
 }

@@ -40,6 +40,8 @@ class LauncherContainer(application: Application) {
             .build()
     }
 
+    val mediaHeroes = com.neekhar.projectortvlauncher.data.hero.MediaSessionHeroRepository(application, appScope)
+    val f1 by lazy { com.neekhar.projectortvlauncher.data.hero.F1ScheduleRepository(application, okHttpClient) }
     val preferences: LauncherPreferences = LauncherPreferences(application)
     val artworkStore: AppArtworkStore = AppArtworkStore(application)
     val appRepository: AppRepository = AppRepository(application, artworkStore)

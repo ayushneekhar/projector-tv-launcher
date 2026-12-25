@@ -43,3 +43,11 @@ All unit tests and Debug/Release APK builds run on GitHub Actions (`.github/work
 
 - Push / PR to `main` → `./gradlew testDebugUnitTest assembleDebug`
 - Tag `v*` → `./gradlew testDebugUnitTest assembleRelease` + automated GitHub Release with `SHA256SUMS.txt`
+
+### Interactive Top Shelf (v1.2.0)
+
+Press Up from the Dock or the first row of Apps to focus the Hero. From deeper grid rows, move to the left edge and press Left. Down returns to the selected tile.
+
+Allow notification access for Arc Launcher in Android settings to enable playback history and media controls. Android grants broad notification access. Arc uses the listener to observe media sessions and does not read notification contents. It stores the most recent title, artist, playback position and artwork reference per app on the device. Clear app data to remove history. Without access or shared session metadata, the app launch action still works.
+
+F1 TV uses Jolpica’s current-season calendar, refreshed after 12 hours with an offline fallback. Times are local. Live windows are estimates based on scheduled starts and typical durations. Active F1 playback takes priority.

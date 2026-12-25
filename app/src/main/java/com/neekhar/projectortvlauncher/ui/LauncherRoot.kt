@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -44,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import com.neekhar.projectortvlauncher.data.hero.*
+import com.neekhar.projectortvlauncher.ui.topshelf.AppHero
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -226,6 +229,24 @@ fun LauncherRoot(container: LauncherContainer) {
     val gridFirstRowRequesters = uiState.gridApps.take(ArcMetrics.GridColumns).map { requesterFor(it.packageName) }
     val gridRows = remember(uiState.gridApps) { uiState.gridApps.chunked(ArcMetrics.GridColumns) }
 
+    val gridHeroApp = uiState.gridApps.firstOrNull {
+        it.packageName == uiState.focusedAppPackage && !it.isJellyfin && !uiState.isReordering
+    }
+    val heroApp = gridHeroApp ?: uiState.focusedDockApp
+    val gridHeroRequester = remember { FocusRequester() }
+    val playback by container.mediaHeroes.state.collectAsStateWithLifecycle()
+    val schedule by androidx.compose.runtime.produceState(emptyList<RaceSession>(), heroApp?.packageName) {
+        while (heroApp?.packageName == F1_PACKAGE) {
+            value = container.f1.load()
+            kotlinx.coroutines.delay(30 * 60_000L)
+        }
+    }
+    val heroes = playback.copy(schedule = schedule)
+    val heroPackage = heroApp?.packageName.orEmpty()
+    val heroArt = heroes.history[heroPackage]?.albumArt?.takeIf {
+        heroApp?.isJellyfin == false && heroes.select(heroPackage, System.currentTimeMillis()) == HeroKind.MEDIA
+    }
+
     val activeDockReturnRequester = uiState.focusedDockPackage
         ?.let { requesterFor(it) }
         ?: dockRequesters.firstOrNull()
@@ -237,12 +258,15 @@ fun LauncherRoot(container: LauncherContainer) {
         !uiState.jellyfinConnection.isConnected
 
     val dockUpRequester: FocusRequester = when {
+        uiState.focusedDockApp?.isJellyfin == false -> topShelfFirstRequester
         hasJellyfinTopShelfCards -> topShelfFirstRequester
         hasJellyfinUnlinkedButton -> jellyfinLinkButtonRequester
         else -> statusPillRequester
     }
 
     val statusPillDownRequester: FocusRequester? = when {
+        gridHeroApp != null -> gridHeroRequester
+        uiState.focusedDockApp?.isJellyfin == false -> topShelfFirstRequester
         hasJellyfinTopShelfCards -> topShelfFirstRequester
         hasJellyfinUnlinkedButton -> jellyfinLinkButtonRequester
         else -> activeDockReturnRequester
@@ -354,7 +378,8 @@ fun LauncherRoot(container: LauncherContainer) {
         ) {
             // Full-bleed Top Shelf ambient/cinema backdrop melting behind the Floating Dock
             TopShelfBackdropLayer(
-                focusedDockApp = uiState.focusedDockApp,
+                heroArt = heroArt,
+                focusedDockApp = heroApp,
                 jellyfinConnection = uiState.jellyfinConnection,
                 jellyfinItems = uiState.jellyfinItems,
                 activeTopShelfIndex = uiState.activeTopShelfIndex,
@@ -386,6 +411,9 @@ fun LauncherRoot(container: LauncherContainer) {
                         item(key = TOP_SHELF_ITEM_KEY) {
                             CompositionLocalProvider(LocalBringIntoViewSpec provides defaultBringIntoViewSpec) {
                                 TopShelfForegroundStage(
+                                    heroes = heroes,
+                                    onLaunch = viewModel::launchApp,
+                                    onToggle = container.mediaHeroes::toggle,
                                     focusedDockApp = uiState.focusedDockApp,
                                     jellyfinConnection = uiState.jellyfinConnection,
                                     jellyfinItems = uiState.jellyfinItems,
@@ -503,8 +531,9 @@ fun LauncherRoot(container: LauncherContainer) {
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .focusProperties {
+                                                        if (gridHeroApp == app && col == 0) left = gridHeroRequester
                                                         if (uiState.reorderingPackage == null && upDockRequester != null) {
-                                                            up = upDockRequester
+                                                            up = if (gridHeroApp == app) gridHeroRequester else upDockRequester
                                                         }
                                                     },
                                             )
@@ -516,6 +545,23 @@ fun LauncherRoot(container: LauncherContainer) {
                             }
                         }
                     }
+                }
+            }
+
+            // The main shelf scrolls away. Keep its actions above the grid pivot.
+            if (gridHeroApp != null) {
+                Box(Modifier.fillMaxWidth().height(144.dp).background(ArcColors.canvas)) {
+                    TopShelfBackdropLayer(
+                        gridHeroApp, uiState.jellyfinConnection, emptyList(), 0, uiState.cacheEpoch,
+                        0f, heroArt,
+                    )
+                    AppHero(
+                        gridHeroApp, heroes, gridHeroRequester,
+                        if (gridHeroApp in uiState.gridApps.take(ArcMetrics.GridColumns))
+                            activeDockReturnRequester ?: statusPillRequester else statusPillRequester,
+                        requesterFor(gridHeroApp.packageName), viewModel::launchApp,
+                        container.mediaHeroes::toggle, compact = true,
+                    )
                 }
             }
 

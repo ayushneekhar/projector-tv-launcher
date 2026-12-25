@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
@@ -28,7 +29,9 @@ sealed interface VolumeKeyRepeatAction {
     /** Start synthetic hold-to-repeat after initial delay (while letting initial ACTION_DOWN pass through). */
     data class StartRepeat(val keyCode: Int, val direction: Int) : VolumeKeyRepeatAction
 
-    /** Stop any active synthetic repeat (key up, canceled, or OS native repeat detected). */
+    data class AdjustAndConsume(val direction: Int) : VolumeKeyRepeatAction
+
+    /** Stop any active synthetic repeat (key up or canceled). */
     data object StopRepeat : VolumeKeyRepeatAction
 }
 
@@ -39,14 +42,13 @@ sealed interface VolumeKeyRepeatAction {
  *
  * Initial `ACTION_DOWN` (`repeatCount == 0`) always passes through to Android so single taps
  * behave 100% natively. If the button stays held and the OS does not emit `repeatCount > 0`,
- * a lightweight synthetic repeat ticks `AudioManager.adjustVolume` until `ACTION_UP` or cancel.
- * If the OS does emit `repeatCount > 0`, synthetic repeat is canceled immediately to avoid
- * double-stepping.
+ * synthetic ticks adjust the suggested music stream. Once repeats arrive, handle each
+ * directly because Android TV can drop repeated volume keys after reinjection.
  */
 object VolumeKeyRepeatPolicy {
-    const val INITIAL_REPEAT_DELAY_MS: Long = 400L
-    const val REPEAT_INTERVAL_MS: Long = 90L
-    /** Safety ceiling (~11s) in case a Bluetooth remote drops ACTION_UP mid-hold. */
+    const val INITIAL_REPEAT_DELAY_MS: Long = 350L
+    const val REPEAT_INTERVAL_MS: Long = 85L
+    /** Safety ceiling (~10s) in case a Bluetooth remote drops ACTION_UP mid-hold. */
     const val MAX_SYNTHETIC_TICKS: Int = 120
 
     fun volumeDirectionFor(keyCode: Int): Int? = when (keyCode) {
@@ -70,8 +72,7 @@ object VolumeKeyRepeatPolicy {
                 if (repeatCount == 0) {
                     VolumeKeyRepeatAction.StartRepeat(keyCode = keyCode, direction = direction)
                 } else {
-                    // OS is already delivering native repeats — stop synthetic timer to avoid double-stepping.
-                    VolumeKeyRepeatAction.StopRepeat
+                    VolumeKeyRepeatAction.AdjustAndConsume(direction)
                 }
             }
             KeyEvent.ACTION_UP -> VolumeKeyRepeatAction.StopRepeat
@@ -150,10 +151,7 @@ class RemoteKeyAccessibilityService : AccessibilityService() {
                 return
             }
             syntheticTickCount++
-            runCatching {
-                val audioManager = getSystemService(AudioManager::class.java)
-                audioManager?.adjustVolume(activeVolumeDirection, AudioManager.FLAG_SHOW_UI)
-            }
+            adjustVolume(activeVolumeDirection)
             if (activeVolumeKeyCode == keyCode) {
                 repeatHandler.postDelayed(this, VolumeKeyRepeatPolicy.REPEAT_INTERVAL_MS)
             }
@@ -174,6 +172,14 @@ class RemoteKeyAccessibilityService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         val keyEvent = event ?: return false
 
+        val canceled = keyEvent.flags and KeyEvent.FLAG_CANCELED != 0
+        if ((keyEvent.repeatCount <= 1 || keyEvent.action == KeyEvent.ACTION_UP || canceled) &&
+            (VolumeKeyRepeatPolicy.volumeDirectionFor(keyEvent.keyCode) != null ||
+                RemoteKeyHookPolicy.isSettingsKey(keyEvent.keyCode, keyEvent.scanCode))
+        ) {
+            Log.d("RemoteKeyA11y", "key=${keyEvent.keyCode} action=${keyEvent.action} repeat=${keyEvent.repeatCount} canceled=$canceled")
+        }
+
         when (
             val volumeAction = VolumeKeyRepeatPolicy.evaluate(
                 keyCode = keyEvent.keyCode,
@@ -184,9 +190,16 @@ class RemoteKeyAccessibilityService : AccessibilityService() {
         ) {
             is VolumeKeyRepeatAction.StartRepeat -> {
                 startVolumeRepeat(volumeAction.keyCode, volumeAction.direction)
+                return false
+            }
+            is VolumeKeyRepeatAction.AdjustAndConsume -> {
+                stopVolumeRepeat()
+                adjustVolume(volumeAction.direction)
+                return true
             }
             VolumeKeyRepeatAction.StopRepeat -> {
                 stopVolumeRepeat()
+                return false
             }
             VolumeKeyRepeatAction.NoOp -> Unit
         }
@@ -205,6 +218,14 @@ class RemoteKeyAccessibilityService : AccessibilityService() {
                 openTvSettings()
                 true
             }
+        }
+    }
+
+    private fun adjustVolume(direction: Int) {
+        runCatching {
+            getSystemService(AudioManager::class.java)?.adjustSuggestedStreamVolume(
+                direction, AudioManager.STREAM_MUSIC, AudioManager.FLAG_SHOW_UI,
+            )
         }
     }
 

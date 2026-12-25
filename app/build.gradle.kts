@@ -29,8 +29,8 @@ android {
         applicationId = "com.neekhar.projectortvlauncher"
         minSdk = 26
         targetSdk = 35
-        versionCode = (findProperty("arc.versionCode") as? String)?.toIntOrNull() ?: 6
-        versionName = (findProperty("arc.versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2.0"
+        versionCode = (findProperty("arc.versionCode") as? String)?.toIntOrNull() ?: 7
+        versionName = (findProperty("arc.versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

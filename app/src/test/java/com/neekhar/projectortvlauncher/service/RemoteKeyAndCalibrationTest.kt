@@ -147,9 +147,13 @@ class RemoteKeyAndCalibrationTest {
     }
 
     @Test
-    fun volumeNativeOsRepeatStopsSyntheticTimerToAvoidDoubleStepping() {
+    fun volumeRepeatsAdjustOnceAndConsume() {
         assertEquals(
             VolumeKeyRepeatAction.StopRepeat,
+            VolumeKeyRepeatPolicy.evaluate(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN, 3, KeyEvent.FLAG_CANCELED),
+        )
+        assertEquals(
+            VolumeKeyRepeatAction.AdjustAndConsume(AudioManager.ADJUST_LOWER),
             VolumeKeyRepeatPolicy.evaluate(
                 keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
                 action = KeyEvent.ACTION_DOWN,
@@ -157,7 +161,7 @@ class RemoteKeyAndCalibrationTest {
             ),
         )
         assertEquals(
-            VolumeKeyRepeatAction.StopRepeat,
+            VolumeKeyRepeatAction.AdjustAndConsume(AudioManager.ADJUST_RAISE),
             VolumeKeyRepeatPolicy.evaluate(
                 keyCode = KeyEvent.KEYCODE_VOLUME_UP,
                 action = KeyEvent.ACTION_DOWN,

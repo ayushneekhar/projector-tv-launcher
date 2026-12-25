@@ -23,18 +23,24 @@ enum class RemoteKeyDecision {
  */
 object RemoteKeyHookPolicy {
     const val KEYCODE_SETTINGS: Int = KeyEvent.KEYCODE_SETTINGS
+    /** Linux KEY_F19 (0x00bd) — hardware scanCode emitted by the Lumio Arc 7 RC B080 Settings button. */
+    const val SCAN_CODE_LUMIO_SETTINGS: Int = 189
     const val ACTION_DOWN: Int = KeyEvent.ACTION_DOWN
     const val ACTION_UP: Int = KeyEvent.ACTION_UP
 
     const val TV_SETTINGS_PACKAGE: String = "com.android.tv.settings"
     const val TV_SETTINGS_MAIN_ACTIVITY: String = "com.android.tv.settings.MainSettings"
 
+    fun isSettingsKey(keyCode: Int, scanCode: Int = 0): Boolean =
+        keyCode == KEYCODE_SETTINGS || scanCode == SCAN_CODE_LUMIO_SETTINGS
+
     fun evaluateKeyEvent(
         keyCode: Int,
         action: Int,
         repeatCount: Int,
+        scanCode: Int = 0,
     ): RemoteKeyDecision {
-        if (keyCode != KEYCODE_SETTINGS) return RemoteKeyDecision.PASS_THROUGH
+        if (!isSettingsKey(keyCode, scanCode)) return RemoteKeyDecision.PASS_THROUGH
         return when (action) {
             ACTION_DOWN -> {
                 if (repeatCount == 0) {
@@ -79,6 +85,7 @@ class RemoteKeyAccessibilityService : AccessibilityService() {
                 keyCode = keyEvent.keyCode,
                 action = keyEvent.action,
                 repeatCount = keyEvent.repeatCount,
+                scanCode = keyEvent.scanCode,
             )
         ) {
             RemoteKeyDecision.PASS_THROUGH -> false

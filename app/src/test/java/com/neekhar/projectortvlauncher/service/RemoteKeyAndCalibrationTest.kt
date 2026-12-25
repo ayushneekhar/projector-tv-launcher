@@ -40,6 +40,46 @@ class RemoteKeyAndCalibrationTest {
     }
 
     @Test
+    fun lumioRemoteKeyF19ScanCode189TriggersSettingsHook() {
+        assertEquals(
+            RemoteKeyDecision.CONSUME_AND_OPEN_SETTINGS,
+            RemoteKeyHookPolicy.evaluateKeyEvent(
+                keyCode = KeyEvent.KEYCODE_UNKNOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                scanCode = RemoteKeyHookPolicy.SCAN_CODE_LUMIO_SETTINGS,
+            ),
+        )
+        assertEquals(
+            RemoteKeyDecision.CONSUME_ONLY,
+            RemoteKeyHookPolicy.evaluateKeyEvent(
+                keyCode = KeyEvent.KEYCODE_UNKNOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 1,
+                scanCode = 189,
+            ),
+        )
+        assertEquals(
+            RemoteKeyDecision.CONSUME_ONLY,
+            RemoteKeyHookPolicy.evaluateKeyEvent(
+                keyCode = KeyEvent.KEYCODE_UNKNOWN,
+                action = KeyEvent.ACTION_UP,
+                repeatCount = 0,
+                scanCode = 189,
+            ),
+        )
+        assertEquals(
+            RemoteKeyDecision.PASS_THROUGH,
+            RemoteKeyHookPolicy.evaluateKeyEvent(
+                keyCode = KeyEvent.KEYCODE_UNKNOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                scanCode = 188,
+            ),
+        )
+    }
+
+    @Test
     fun nonSettingsKeysAlwaysPassThrough() {
         val otherKeys = listOf(
             KeyEvent.KEYCODE_HOME,

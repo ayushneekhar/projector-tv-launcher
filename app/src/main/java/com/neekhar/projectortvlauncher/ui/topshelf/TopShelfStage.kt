@@ -1,9 +1,7 @@
 package com.neekhar.projectortvlauncher.ui.topshelf
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -46,12 +45,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.neekhar.projectortvlauncher.core.storage.JellyfinConnection
 import com.neekhar.projectortvlauncher.core.theme.ArcColors
 import com.neekhar.projectortvlauncher.core.theme.ArcMetrics
@@ -84,10 +86,28 @@ fun TopShelfBackdropLayer(
         null
     }
 
-    val backdropKey: Any = when {
-        activeMedia != null -> "media:${activeMedia.id}:${activeMedia.backdropUrl}"
-        focusedDockApp != null -> "app:${focusedDockApp.packageName}:$cacheEpoch"
-        else -> "default"
+    val jellyfinBackdropUrl = activeMedia?.backdropUrl?.takeIf { it.isNotBlank() }
+    val hasJellyfinBackdrop = jellyfinBackdropUrl != null
+
+    val heroRequest = remember(
+        focusedDockApp?.packageName,
+        focusedDockApp?.lastUpdateTime,
+        focusedDockApp?.versionCode,
+        focusedDockApp?.hasBanner,
+        cacheEpoch,
+    ) {
+        focusedDockApp?.toHeroRequest(cacheEpoch)
+    }
+
+    val backdropData: Any? = jellyfinBackdropUrl ?: heroRequest
+    val context = LocalContext.current
+    val backdropImageRequest = remember(context, backdropData) {
+        backdropData?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .crossfade(220)
+                .build()
+        }
     }
 
     Box(
@@ -98,75 +118,50 @@ fun TopShelfBackdropLayer(
                 alpha = (1f - scrollDimFraction * 0.85f).coerceIn(0.12f, 1f)
             },
     ) {
-        Crossfade(
-            targetState = backdropKey,
-            animationSpec = tween(durationMillis = 360),
-            label = "topShelfBackdropCrossfade",
-        ) { _ ->
-            when {
-                activeMedia != null && !activeMedia.backdropUrl.isNullOrBlank() -> {
-                    AsyncImage(
-                        model = activeMedia.backdropUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                focusedDockApp != null -> {
-                    val heroReq = remember(
-                        focusedDockApp.packageName,
-                        focusedDockApp.lastUpdateTime,
-                        focusedDockApp.versionCode,
-                        focusedDockApp.hasBanner,
-                        cacheEpoch,
-                    ) {
-                        focusedDockApp.toHeroRequest(cacheEpoch)
+        if (backdropImageRequest != null) {
+            // Synthesized AppHeroBackdrop bitmaps already bake in horizontal + vertical scrims,
+            // skipping two full-width GPU alpha passes for non-Jellyfin Dock apps.
+            // Jellyfin network backdrops apply cached legibility scrim Brushes via drawWithCache.
+            val imageModifier = if (hasJellyfinBackdrop) {
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val horizontalScrim = Brush.horizontalGradient(
+                            0.0f to Color(0xE0000000),
+                            0.45f to Color(0x96000000),
+                            0.78f to Color(0x2E000000),
+                            1.0f to Color(0x40000000),
+                        )
+                        val verticalScrim = Brush.verticalGradient(
+                            0.0f to Color(0x45000000),
+                            0.32f to Color(0x14000000),
+                            0.68f to Color(0xB8000000),
+                            0.90f to Color(0xF2000000),
+                            1.0f to ArcColors.canvas,
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(horizontalScrim)
+                            drawRect(verticalScrim)
+                        }
                     }
-                    AsyncImage(
-                        model = heroReq,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(ArcColors.canvas),
-                    )
-                }
+            } else {
+                Modifier.fillMaxSize()
             }
+
+            AsyncImage(
+                model = backdropImageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = imageModifier,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ArcColors.canvas),
+            )
         }
-
-        // Left editorial legibility scrim
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0.0f to Color(0xE0000000),
-                        0.45f to Color(0x96000000),
-                        0.78f to Color(0x2E000000),
-                        1.0f to Color(0x40000000),
-                    ),
-                ),
-        )
-
-        // Seamless bottom fade melting into pure #000000 behind the Floating Dock
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color(0x45000000),
-                        0.32f to Color(0x14000000),
-                        0.68f to Color(0xB8000000),
-                        0.90f to Color(0xF2000000),
-                        1.0f to ArcColors.canvas,
-                    ),
-                ),
-        )
     }
 }
 
@@ -381,9 +376,6 @@ private fun TopShelfMediaCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (focused) 16f else 0f
-                shape = cardShape
-                clip = false
             }
             .clip(cardShape)
             .background(ArcColors.surface)
@@ -403,17 +395,20 @@ private fun TopShelfMediaCard(
             )
         }
 
-        // Bottom readability scrim
-        Box(
+        // Bottom readability scrim (cached Brush via drawWithCache)
+        Spacer(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
+                .drawWithCache {
+                    val bottomScrim = Brush.verticalGradient(
                         0.0f to Color.Transparent,
                         0.52f to Color(0x28000000),
                         1.0f to Color(0xDC000000),
-                    ),
-                ),
+                    )
+                    onDrawBehind {
+                        drawRect(bottomScrim)
+                    }
+                },
         )
 
         // Play pill indicator on focus

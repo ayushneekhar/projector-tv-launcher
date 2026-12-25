@@ -179,9 +179,9 @@ object JellyfinTopShelfParser {
         if (baseUrl.isBlank()) return null
         return when {
             dto.backdropImageTags.isNotEmpty() ->
-                imageUrl(baseUrl, dto.id, "Backdrop", dto.backdropImageTags.first(), 1280)
+                imageUrl(baseUrl, dto.id, "Backdrop", dto.backdropImageTags.first(), 960)
             !dto.parentBackdropItemId.isNullOrBlank() && dto.parentBackdropImageTags.isNotEmpty() ->
-                imageUrl(baseUrl, dto.parentBackdropItemId, "Backdrop", dto.parentBackdropImageTags.first(), 1280)
+                imageUrl(baseUrl, dto.parentBackdropItemId, "Backdrop", dto.parentBackdropImageTags.first(), 960)
             dto.imageTags["Thumb"] != null ->
                 imageUrl(baseUrl, dto.id, "Thumb", dto.imageTags["Thumb"], 960)
             !dto.parentThumbItemId.isNullOrBlank() && !dto.parentThumbImageTag.isNullOrBlank() ->

@@ -1,6 +1,10 @@
 package com.neekhar.projectortvlauncher.data.system
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -8,16 +12,17 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Immutable
@@ -32,8 +37,9 @@ data class SystemStatus(
 )
 
 /**
- * Lightweight reactive monitor for live tabular clock, Wi-Fi/Ethernet connectivity,
- * and connected Bluetooth audio output devices (using permission-free AudioManager queries).
+ * Event-driven reactive monitor for live tabular clock, Wi-Fi/Ethernet connectivity,
+ * and connected Bluetooth audio output devices (zero periodic polling loops and zero
+ * main-thread Binder IPC).
  */
 class SystemStatusMonitor(
     context: Context,
@@ -45,27 +51,76 @@ class SystemStatusMonitor(
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-    private val timeFormat = SimpleDateFormat("HH:mm", Locale.US)
-    private val dateFormat = SimpleDateFormat("EEE, MMM d", Locale.ENGLISH)
+    private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+    private val dateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH)
 
-    private val _status = MutableStateFlow(snapshotNow())
+    private val _status = MutableStateFlow(SystemStatus())
     val status: StateFlow<SystemStatus> = _status.asStateFlow()
 
+    private val refreshTriggers = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
     init {
-        registerNetworkCallback()
-        scope.launch {
-            while (isActive) {
-                refreshNow()
-                // Tick every 5 seconds to keep clock exact and Bluetooth audio status fresh
-                delay(5_000L)
+        scope.launch(Dispatchers.IO) {
+            updateSnapshot()
+            refreshTriggers.collect {
+                updateSnapshot()
             }
         }
+        registerTimeTickReceiver()
+        registerAudioDeviceCallback()
+        registerNetworkCallback()
     }
 
     fun refreshNow() {
+        refreshTriggers.tryEmit(Unit)
+    }
+
+    private fun updateSnapshot() {
         val next = snapshotNow()
         if (next != _status.value) {
             _status.value = next
+        }
+    }
+
+    private fun registerTimeTickReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                refreshNow()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+    }
+
+    private fun registerAudioDeviceCallback() {
+        val am = audioManager ?: return
+        runCatching {
+            am.registerAudioDeviceCallback(
+                object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                        refreshNow()
+                    }
+
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                        refreshNow()
+                    }
+                },
+                null,
+            )
         }
     }
 
@@ -75,18 +130,18 @@ class SystemStatusMonitor(
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        _status.update { snapshotNow() }
+                        refreshNow()
                     }
 
                     override fun onLost(network: Network) {
-                        _status.update { snapshotNow() }
+                        refreshNow()
                     }
 
                     override fun onCapabilitiesChanged(
                         network: Network,
                         networkCapabilities: NetworkCapabilities,
                     ) {
-                        _status.update { snapshotNow() }
+                        refreshNow()
                     }
                 },
             )
@@ -94,9 +149,9 @@ class SystemStatusMonitor(
     }
 
     private fun snapshotNow(): SystemStatus {
-        val now = Date()
-        val timeText = timeFormat.format(now)
-        val dateText = dateFormat.format(now)
+        val now = LocalDateTime.now()
+        val timeText = timeFormatter.format(now)
+        val dateText = dateFormatter.format(now)
 
         val caps = runCatching {
             connectivityManager?.getNetworkCapabilities(connectivityManager.activeNetwork)

@@ -241,7 +241,6 @@ fun ControlCenterQuickTile(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (focused) 14f else 0f
             }
             .clip(shape)
             .background(bgColor)

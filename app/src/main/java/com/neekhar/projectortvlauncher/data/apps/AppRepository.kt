@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.net.Uri
@@ -43,17 +44,18 @@ class AppRepository(
 
         val leanbackActivities = queryActivitiesSafe(leanbackIntent)
         val standardActivities = queryActivitiesSafe(standardIntent)
+        val installedPackages = getInstalledPackagesSafe()
 
         val discovered = LinkedHashMap<String, InstalledApp>()
 
         for (ri in leanbackActivities) {
-            val app = resolveInfoToInstalledApp(ri, isLeanback = true) ?: continue
+            val app = resolveInfoToInstalledApp(ri, isLeanback = true, installedPackages = installedPackages) ?: continue
             discovered[app.packageName] = app
         }
         for (ri in standardActivities) {
             val pkg = ri.activityInfo?.packageName ?: continue
             if (pkg in discovered) continue
-            val app = resolveInfoToInstalledApp(ri, isLeanback = false) ?: continue
+            val app = resolveInfoToInstalledApp(ri, isLeanback = false, installedPackages = installedPackages) ?: continue
             discovered[pkg] = app
         }
 
@@ -210,7 +212,21 @@ class AppRepository(
     }.getOrDefault(emptyList())
 
     @Suppress("DEPRECATION")
-    private fun resolveInfoToInstalledApp(ri: ResolveInfo, isLeanback: Boolean): InstalledApp? {
+    private fun getInstalledPackagesSafe(): Map<String, PackageInfo> = runCatching {
+        val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            pm.getInstalledPackages(0)
+        }
+        packages.associateBy { it.packageName }
+    }.getOrDefault(emptyMap())
+
+    @Suppress("DEPRECATION")
+    private fun resolveInfoToInstalledApp(
+        ri: ResolveInfo,
+        isLeanback: Boolean,
+        installedPackages: Map<String, PackageInfo>,
+    ): InstalledApp? {
         val ai = ri.activityInfo ?: return null
         val pkg = ai.packageName?.takeIf { it.isNotBlank() } ?: return null
         if (pkg == selfPackage) return null
@@ -223,13 +239,7 @@ class AppRepository(
             ?.takeIf { it.isNotEmpty() }
             ?: pkg.substringAfterLast('.')
 
-        val pkgInfo = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                pm.getPackageInfo(pkg, 0)
-            }
-        }.getOrNull()
+        val pkgInfo = installedPackages[pkg]
 
         val versionCode = pkgInfo?.let {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode else it.versionCode.toLong()

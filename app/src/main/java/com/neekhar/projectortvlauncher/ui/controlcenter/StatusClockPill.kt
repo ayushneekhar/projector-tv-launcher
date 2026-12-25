@@ -73,9 +73,6 @@ fun StatusClockPill(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = if (focused) 14f else 0f
-                shape = pillShape
-                clip = false
             }
             .clip(pillShape)
             .background(bgColor)

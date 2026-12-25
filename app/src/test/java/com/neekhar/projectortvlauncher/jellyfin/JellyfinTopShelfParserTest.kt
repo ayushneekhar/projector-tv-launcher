@@ -93,7 +93,7 @@ class JellyfinTopShelfParserTest {
         assertEquals(0.5f, ep1.progressFraction, 0.01f)
         assertEquals("30m left", ep1.remainingLabel)
         assertEquals(
-            "http://192.168.0.7:8096/Items/series-1/Images/Backdrop?maxWidth=1280&quality=86&tag=btag1",
+            "http://192.168.0.7:8096/Items/series-1/Images/Backdrop?maxWidth=960&quality=86&tag=btag1",
             ep1.backdropUrl,
         )
         assertEquals(

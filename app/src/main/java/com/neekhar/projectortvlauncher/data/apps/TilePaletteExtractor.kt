@@ -37,6 +37,7 @@ object TilePaletteExtractor {
         val bucketWeight = FloatArray(18)
         val bucketHueSum = FloatArray(18)
         val bucketSatSum = FloatArray(18)
+        val hsvBuf = FloatArray(3)
 
         var totalChromaticWeight = 0f
         for (argb in pixels) {
@@ -47,10 +48,10 @@ object TilePaletteExtractor {
             val g = ((argb ushr 8) and 0xFF) / 255f
             val b = (argb and 0xFF) / 255f
 
-            val hsv = rgbToHsv(r, g, b)
-            val h = hsv[0]
-            val s = hsv[1]
-            val v = hsv[2]
+            rgbToHsv(r, g, b, hsvBuf)
+            val h = hsvBuf[0]
+            val s = hsvBuf[1]
+            val v = hsvBuf[2]
 
             // Skip washed-out whites, near-blacks, and neutral grays
             if (s < 0.20f || v < 0.14f || (v > 0.94f && s < 0.30f)) continue
@@ -94,7 +95,7 @@ object TilePaletteExtractor {
         )
     }
 
-    internal fun rgbToHsv(r: Float, g: Float, b: Float): FloatArray {
+    internal fun rgbToHsv(r: Float, g: Float, b: Float, out: FloatArray = FloatArray(3)): FloatArray {
         val cMax = max(r, max(g, b))
         val cMin = min(r, min(g, b))
         val delta = cMax - cMin
@@ -107,7 +108,10 @@ object TilePaletteExtractor {
         }.let { if (it < 0f) it + 360f else it }
 
         val s = if (cMax <= 0.0001f) 0f else delta / cMax
-        return floatArrayOf(h, s, cMax)
+        out[0] = h
+        out[1] = s
+        out[2] = cMax
+        return out
     }
 
     internal fun hsvToArgb(h: Float, s: Float, v: Float, alpha: Int = 0xFF): Int {

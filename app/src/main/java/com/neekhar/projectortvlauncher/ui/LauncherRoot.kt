@@ -69,6 +69,7 @@ import com.neekhar.projectortvlauncher.core.ui.requestFocusWithRetry
 import com.neekhar.projectortvlauncher.core.update.ApkRelease
 import com.neekhar.projectortvlauncher.core.update.ApkUpdateState
 import com.neekhar.projectortvlauncher.core.update.InstallLaunchResult
+import com.neekhar.projectortvlauncher.service.RemoteKeyHookPolicy
 import com.neekhar.projectortvlauncher.ui.controlcenter.ControlCenterDrawer
 import com.neekhar.projectortvlauncher.ui.controlcenter.StatusClockPill
 import com.neekhar.projectortvlauncher.ui.grid.AppCardTile
@@ -324,7 +325,7 @@ fun LauncherRoot(container: LauncherContainer) {
                     handleBack()
                     return@onPreviewKeyEvent true
                 }
-                if (code == AndroidKeyEvent.KEYCODE_SETTINGS &&
+                if (RemoteKeyHookPolicy.isSettingsKey(code, keyEvent.nativeKeyEvent.scanCode) &&
                     keyEvent.type == KeyEventType.KeyDown &&
                     keyEvent.nativeKeyEvent.repeatCount == 0
                 ) {

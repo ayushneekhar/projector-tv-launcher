@@ -89,7 +89,6 @@ fun AppCardTile(
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val density = LocalDensity.current
 
     var holdJob by remember { mutableStateOf<Job?>(null) }
     var isCenterDown by remember { mutableStateOf(false) }
@@ -123,13 +122,15 @@ fun AppCardTile(
         ),
         label = "tileScale",
     )
-    val shadowDp by animateDpAsState(
-        targetValue = if (isElevated) 18.dp else 0.dp,
-        animationSpec = tween(durationMillis = 160),
-        label = "tileShadow",
-    )
-
     val cardShape = remember { RoundedCornerShape(ArcMetrics.CardCornerRadius) }
+    val sheenBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.12f),
+                Color.Transparent,
+            ),
+        )
+    }
     val tileRequest = remember(app.packageName, app.lastUpdateTime, app.versionCode, app.hasBanner, cacheEpoch) {
         app.toTileRequest(cacheEpoch)
     }
@@ -146,9 +147,6 @@ fun AppCardTile(
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                    shadowElevation = with(density) { shadowDp.toPx() }
-                    shape = cardShape
-                    clip = false
                 }
                 .clip(cardShape)
                 .background(ArcColors.surface)
@@ -272,14 +270,7 @@ fun AppCardTile(
                         .fillMaxWidth()
                         .height(34.dp)
                         .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.12f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        ),
+                        .background(sheenBrush),
                 )
             }
 

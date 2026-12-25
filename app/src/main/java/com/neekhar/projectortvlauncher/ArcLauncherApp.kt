@@ -7,7 +7,6 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import coil3.request.crossfade
 import com.neekhar.projectortvlauncher.core.storage.LauncherPreferences
 import com.neekhar.projectortvlauncher.core.ui.IdleTracker
 import com.neekhar.projectortvlauncher.core.update.ApkUpdater
@@ -78,7 +77,7 @@ class ArcLauncherApp : Application(), SingletonImageLoader.Factory {
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.18)
+                    .maxSizePercent(context, 0.12)
                     .strongReferencesEnabled(true)
                     .weakReferencesEnabled(true)
                     .build()
@@ -89,7 +88,6 @@ class ArcLauncherApp : Application(), SingletonImageLoader.Factory {
                     .maxSizeBytes(48L * 1024L * 1024L)
                     .build()
             }
-            .crossfade(180)
             .build()
     }
 }

@@ -19,6 +19,8 @@ import com.neekhar.projectortvlauncher.data.jellyfin.TopShelfMediaItem
 import com.neekhar.projectortvlauncher.data.jellyfin.TopShelfResult
 import com.neekhar.projectortvlauncher.data.system.ProjectorCalibration
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,6 +81,7 @@ class LauncherViewModel(
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
     private var allInstalledApps: List<InstalledApp> = emptyList()
+    private var hasLoadedApps: Boolean = false
     private var currentConfig: LauncherConfig = LauncherConfig()
     private var lastJellyfinSyncMs: Long = 0L
     private var quickConnectJob: Job? = null
@@ -93,20 +96,50 @@ class LauncherViewModel(
 
     private fun bootstrap() {
         viewModelScope.launch {
-            val loadedConfig = container.preferences.loadConfig()
+            val (loadedConfig, loadedApps) = coroutineScope {
+                val configDeferred = async { container.preferences.loadConfig() }
+                val appsDeferred = async { container.appRepository.loadInstalledApps() }
+                configDeferred.await() to appsDeferred.await()
+            }
+
             currentConfig = loadedConfig
+            allInstalledApps = loadedApps
+            hasLoadedApps = true
             container.idleTracker.autoAmbientEnabled = loadedConfig.ambientScreensaverEnabled
 
             val cachedItems = JellyfinTopShelfParser.decodeCachedItems(loadedConfig.cachedJellyfinTopShelfJson)
-            _uiState.update {
-                it.copy(
+            val organized = LauncherAppOrganizer.organize(loadedApps, loadedConfig)
+
+            _uiState.update { state ->
+                val currentDockFocus = state.focusedDockPackage
+                    ?.takeIf { pkg -> organized.dockApps.any { it.packageName == pkg } }
+                    ?: organized.dockApps.firstOrNull()?.packageName
+
+                state.copy(
+                    isLoadingApps = false,
+                    dockApps = organized.dockApps,
+                    gridApps = organized.gridApps,
+                    hiddenApps = organized.hiddenApps,
+                    focusedDockPackage = currentDockFocus,
                     jellyfinConnection = loadedConfig.jellyfin,
                     jellyfinItems = cachedItems,
                     ambientScreensaverEnabled = loadedConfig.ambientScreensaverEnabled,
                 )
             }
 
-            reloadAppsInternal(persistInitialDockIfNeeded = true)
+            if (!loadedConfig.dockInitialized && organized.effectivePinnedPackages.isNotEmpty()) {
+                currentConfig = loadedConfig.copy(
+                    dockInitialized = true,
+                    pinnedPackages = organized.effectivePinnedPackages,
+                    gridOrderPackages = organized.effectiveGridOrderPackages,
+                )
+                container.preferences.saveLayout(
+                    pinnedPackages = organized.effectivePinnedPackages,
+                    gridOrderPackages = organized.effectiveGridOrderPackages,
+                    hiddenPackages = loadedConfig.hiddenPackages,
+                    dockInitialized = true,
+                )
+            }
 
             if (loadedConfig.jellyfin.isConnected) {
                 refreshJellyfinTopShelf(force = true)
@@ -133,7 +166,9 @@ class LauncherViewModel(
                 )
                 currentConfig = withDevice
                 container.idleTracker.autoAmbientEnabled = withDevice.ambientScreensaverEnabled
-                applyOrganization(allInstalledApps, withDevice)
+                if (hasLoadedApps) {
+                    applyOrganization(allInstalledApps, withDevice)
+                }
             }
         }
     }
@@ -141,6 +176,7 @@ class LauncherViewModel(
     private suspend fun reloadAppsInternal(persistInitialDockIfNeeded: Boolean) {
         val loaded = container.appRepository.loadInstalledApps()
         allInstalledApps = loaded
+        hasLoadedApps = true
         val organized = applyOrganization(loaded, currentConfig)
 
         if (persistInitialDockIfNeeded && !currentConfig.dockInitialized && organized.effectivePinnedPackages.isNotEmpty()) {

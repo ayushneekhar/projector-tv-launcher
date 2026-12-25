@@ -1,5 +1,6 @@
 package com.neekhar.projectortvlauncher.ui.modals
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +45,60 @@ import com.neekhar.projectortvlauncher.core.ui.GlassDivider
 import com.neekhar.projectortvlauncher.core.ui.RequestInitialFocus
 import com.neekhar.projectortvlauncher.core.ui.specularBorderBrush
 import com.neekhar.projectortvlauncher.data.apps.InstalledApp
+
+/**
+ * Key-event gate for [AppContextMenuModal].
+ *
+ * Holding OK (440 ms) on an app tile opens [AppContextMenuModal] while the user's thumb is
+ * still holding DPAD_CENTER down and [RequestInitialFocus] focuses the first action button.
+ * Any confirm key-repeat KeyDown (`repeatCount > 0`) or trailing KeyUp from that opening hold
+ * is swallowed until a fresh confirm KeyDown (`repeatCount == 0`) occurs after the modal mounts.
+ */
+internal class ContextMenuConfirmKeyGate {
+    private var armedByFreshKeyDown: Boolean = false
+
+    fun reset() {
+        armedByFreshKeyDown = false
+    }
+
+    /**
+     * Returns `true` to swallow (consume) the event, or `false` to let it propagate normally.
+     */
+    fun shouldConsume(
+        keyCode: Int,
+        isKeyDown: Boolean,
+        isKeyUp: Boolean,
+        repeatCount: Int,
+    ): Boolean {
+        if (!isConfirmKey(keyCode)) return false
+        return when {
+            isKeyDown -> {
+                if (repeatCount > 0) {
+                    true
+                } else {
+                    armedByFreshKeyDown = true
+                    false
+                }
+            }
+            isKeyUp -> {
+                if (armedByFreshKeyDown) {
+                    armedByFreshKeyDown = false
+                    false
+                } else {
+                    true
+                }
+            }
+            else -> false
+        }
+    }
+
+    companion object {
+        fun isConfirmKey(keyCode: Int): Boolean =
+            keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
+                keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+    }
+}
 
 /**
  * Long-Press OK / Menu App Options modal:
@@ -59,6 +117,7 @@ fun AppContextMenuModal(
     modifier: Modifier = Modifier,
 ) {
     val firstActionRequester = remember { FocusRequester() }
+    val confirmKeyGate = remember(app.packageName) { ContextMenuConfirmKeyGate() }
     RequestInitialFocus(focusRequester = firstActionRequester, key1 = app.packageName)
 
     val modalShape = remember { RoundedCornerShape(ArcMetrics.ModalCornerRadius) }
@@ -67,7 +126,16 @@ fun AppContextMenuModal(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ArcColors.scrimHeavy),
+            .background(ArcColors.scrimHeavy)
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                confirmKeyGate.shouldConsume(
+                    keyCode = native.keyCode,
+                    isKeyDown = keyEvent.type == KeyEventType.KeyDown,
+                    isKeyUp = keyEvent.type == KeyEventType.KeyUp,
+                    repeatCount = native.repeatCount,
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         Column(

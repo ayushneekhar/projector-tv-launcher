@@ -61,7 +61,9 @@ class FocusNavigationAndSystemTest {
         val r = ((redPalette.primaryDarkArgb ushr 16) and 0xFF) / 255f
         val g = ((redPalette.primaryDarkArgb ushr 8) and 0xFF) / 255f
         val b = (redPalette.primaryDarkArgb and 0xFF) / 255f
-        val hsv = TilePaletteExtractor.rgbToHsv(r, g, b)
+        val hsvBuf = FloatArray(3)
+        val hsv = TilePaletteExtractor.rgbToHsv(r, g, b, hsvBuf)
+        assertTrue("rgbToHsv should reuse caller buffer", hsv === hsvBuf)
 
         // Ensure dark cinema luminance (never garish neon) and rich hue fidelity
         assertTrue("Expected luminance <= 0.28, got ${hsv[2]}", hsv[2] <= 0.28f)

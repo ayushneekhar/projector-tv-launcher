@@ -1,5 +1,6 @@
 package com.neekhar.projectortvlauncher.service
 
+import android.media.AudioManager
 import android.view.KeyEvent
 import com.neekhar.projectortvlauncher.data.system.ProjectorCalibration
 import org.junit.Assert.assertEquals
@@ -87,6 +88,7 @@ class RemoteKeyAndCalibrationTest {
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
             KeyEvent.KEYCODE_MENU,
         )
         for (code in otherKeys) {
@@ -97,6 +99,89 @@ class RemoteKeyAndCalibrationTest {
             assertEquals(
                 RemoteKeyDecision.PASS_THROUGH,
                 RemoteKeyHookPolicy.evaluateKeyEvent(code, KeyEvent.ACTION_UP, 0),
+            )
+        }
+    }
+
+    @Test
+    fun volumeHoldRepeatStartsOnInitialDownAndStopsOnUpOrCancel() {
+        assertEquals(
+            VolumeKeyRepeatAction.StartRepeat(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                direction = AudioManager.ADJUST_LOWER,
+            ),
+            VolumeKeyRepeatPolicy.evaluate(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+            ),
+        )
+        assertEquals(
+            VolumeKeyRepeatAction.StartRepeat(
+                keyCode = KeyEvent.KEYCODE_VOLUME_UP,
+                direction = AudioManager.ADJUST_RAISE,
+            ),
+            VolumeKeyRepeatPolicy.evaluate(
+                keyCode = KeyEvent.KEYCODE_VOLUME_UP,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+            ),
+        )
+        assertEquals(
+            VolumeKeyRepeatAction.StopRepeat,
+            VolumeKeyRepeatPolicy.evaluate(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_UP,
+                repeatCount = 0,
+            ),
+        )
+        assertEquals(
+            VolumeKeyRepeatAction.StopRepeat,
+            VolumeKeyRepeatPolicy.evaluate(
+                keyCode = KeyEvent.KEYCODE_VOLUME_UP,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                flags = KeyEvent.FLAG_CANCELED,
+            ),
+        )
+    }
+
+    @Test
+    fun volumeNativeOsRepeatStopsSyntheticTimerToAvoidDoubleStepping() {
+        assertEquals(
+            VolumeKeyRepeatAction.StopRepeat,
+            VolumeKeyRepeatPolicy.evaluate(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 1,
+            ),
+        )
+        assertEquals(
+            VolumeKeyRepeatAction.StopRepeat,
+            VolumeKeyRepeatPolicy.evaluate(
+                keyCode = KeyEvent.KEYCODE_VOLUME_UP,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 2,
+            ),
+        )
+    }
+
+    @Test
+    fun nonVolumeKeysAndMuteAreNoOpForVolumeRepeatPolicy() {
+        val ignored = listOf(
+            KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_SETTINGS,
+            KeyEvent.KEYCODE_BACK,
+        )
+        for (code in ignored) {
+            assertEquals(
+                VolumeKeyRepeatAction.NoOp,
+                VolumeKeyRepeatPolicy.evaluate(code, KeyEvent.ACTION_DOWN, 0),
+            )
+            assertEquals(
+                VolumeKeyRepeatAction.NoOp,
+                VolumeKeyRepeatPolicy.evaluate(code, KeyEvent.ACTION_UP, 0),
             )
         }
     }
@@ -135,16 +220,19 @@ class RemoteKeyAndCalibrationTest {
     }
 
     @Test
-    fun calibrationTargetsMatchLumioArc7SdmcComponents() {
-        assertEquals("com.sdmc.kt", ProjectorCalibration.autoFocusTarget.packageName)
+    fun autoKeystoneTargetMatchesLumioProjectorSettingsWithTvSettingsFallback() {
+        assertEquals("com.android.tv.settings", ProjectorCalibration.autoKeystoneTarget.packageName)
         assertEquals(
-            "com.sdmc.kt.activity.AutoFocusActivity",
-            ProjectorCalibration.autoFocusTarget.className,
-        )
-        assertEquals("com.sdmc.kt", ProjectorCalibration.autoKeystoneTarget.packageName)
-        assertEquals(
-            "com.sdmc.kt.activity.AutoKeystoneActivity",
+            "com.sdmc.projector.MainActivity",
             ProjectorCalibration.autoKeystoneTarget.className,
+        )
+        assertEquals(
+            "com.android.tv.settings",
+            ProjectorCalibration.autoKeystoneFallbackTarget.packageName,
+        )
+        assertEquals(
+            "com.android.tv.settings.MainSettings",
+            ProjectorCalibration.autoKeystoneFallbackTarget.className,
         )
         assertEquals("com.android.tv.settings", RemoteKeyHookPolicy.TV_SETTINGS_PACKAGE)
         assertEquals(

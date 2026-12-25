@@ -144,13 +144,27 @@ class AppRepository(
         }.getOrDefault(false)
     }
 
-    fun launchProjectorCalibration(target: ActivityTarget): Boolean {
-        val intent = ProjectorCalibration.buildLaunchIntent(target)
-        return runCatching {
-            appContext.startActivity(intent)
-            true
-        }.getOrDefault(false)
-    }
+    fun launchProjectorCalibration(
+        target: ActivityTarget,
+        fallback: ActivityTarget? = null,
+    ): Boolean = RemoteKeyHookPolicy.launchWithFallback(
+        tryPrimary = {
+            runCatching {
+                appContext.startActivity(ProjectorCalibration.buildLaunchIntent(target))
+                true
+            }.getOrDefault(false)
+        },
+        tryFallback = {
+            if (fallback == null) {
+                false
+            } else {
+                runCatching {
+                    appContext.startActivity(ProjectorCalibration.buildLaunchIntent(fallback))
+                    true
+                }.getOrDefault(false)
+            }
+        },
+    )
 
     fun openSystemSettings(action: String): Boolean {
         val intent = Intent(action).apply {

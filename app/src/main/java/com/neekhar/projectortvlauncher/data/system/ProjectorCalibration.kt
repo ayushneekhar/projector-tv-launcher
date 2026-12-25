@@ -9,26 +9,31 @@ data class ActivityTarget(
 )
 
 /**
- * Verified Lumio Arc 7 projector calibration targets (`com.sdmc.kt`).
- * Both activities are publicly exported with ACTION_MAIN / CATEGORY_DEFAULT and no permission gate.
+ * Verified Lumio Arc 7 projector calibration entry points inside `com.android.tv.settings`.
+ *
+ * `com.sdmc.kt.activity.AutoKeystoneActivity` is a dead OEM stub; Lumio's working Auto Keystone
+ * (`com.sdmc.projector.keystone.KeystoneSettingsFragment`) is hosted by the exported
+ * `com.android.tv.settings/com.sdmc.projector.MainActivity` (`ACTION_MAIN`, `CATEGORY_DEFAULT`,
+ * no permission gate). Falls back safely to `com.android.tv.settings/.MainSettings`.
  */
 object ProjectorCalibration {
-    const val SDMC_PACKAGE = "com.sdmc.kt"
-    const val AUTO_FOCUS_ACTIVITY = "com.sdmc.kt.activity.AutoFocusActivity"
-    const val AUTO_KEYSTONE_ACTIVITY = "com.sdmc.kt.activity.AutoKeystoneActivity"
-
-    val autoFocusTarget = ActivityTarget(
-        packageName = SDMC_PACKAGE,
-        className = AUTO_FOCUS_ACTIVITY,
-    )
+    const val TV_SETTINGS_PACKAGE = "com.android.tv.settings"
+    const val PROJECTOR_SETTINGS_ACTIVITY = "com.sdmc.projector.MainActivity"
+    const val TV_SETTINGS_FALLBACK_ACTIVITY = "com.android.tv.settings.MainSettings"
 
     val autoKeystoneTarget = ActivityTarget(
-        packageName = SDMC_PACKAGE,
-        className = AUTO_KEYSTONE_ACTIVITY,
+        packageName = TV_SETTINGS_PACKAGE,
+        className = PROJECTOR_SETTINGS_ACTIVITY,
+    )
+
+    val autoKeystoneFallbackTarget = ActivityTarget(
+        packageName = TV_SETTINGS_PACKAGE,
+        className = TV_SETTINGS_FALLBACK_ACTIVITY,
     )
 
     fun buildLaunchIntent(target: ActivityTarget): Intent =
         Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
             component = ComponentName(target.packageName, target.className)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

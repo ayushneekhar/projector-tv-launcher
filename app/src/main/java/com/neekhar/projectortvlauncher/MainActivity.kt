@@ -46,6 +46,13 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val tracker = (application as ArcLauncherApp).container.idleTracker
+        val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        if (isVolumeKey) {
+            tracker.recordUserActivity()
+            return super.dispatchKeyEvent(event)
+        }
         if (event.action == KeyEvent.ACTION_DOWN && tracker.stage.value != IdleStage.ACTIVE) {
             swallowedWakeKeyCode = event.keyCode
             tracker.recordUserActivity()

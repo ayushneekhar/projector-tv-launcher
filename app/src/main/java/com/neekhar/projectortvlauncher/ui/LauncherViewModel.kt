@@ -519,16 +519,13 @@ class LauncherViewModel(
         showToast(if (next) "Ambient screensaver enabled (5 min)" else "Ambient screensaver disabled")
     }
 
-    fun launchAutoFocus() {
-        closeOverlay()
-        if (!container.appRepository.launchProjectorCalibration(ProjectorCalibration.autoFocusTarget)) {
-            showToast("Auto Focus is unavailable on this device")
-        }
-    }
-
     fun launchAutoKeystone() {
         closeOverlay()
-        if (!container.appRepository.launchProjectorCalibration(ProjectorCalibration.autoKeystoneTarget)) {
+        val launched = container.appRepository.launchProjectorCalibration(
+            target = ProjectorCalibration.autoKeystoneTarget,
+            fallback = ProjectorCalibration.autoKeystoneFallbackTarget,
+        )
+        if (!launched) {
             showToast("Auto Keystone is unavailable on this device")
         }
     }

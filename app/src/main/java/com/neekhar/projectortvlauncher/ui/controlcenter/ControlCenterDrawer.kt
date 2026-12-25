@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothAudio
-import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
@@ -71,7 +70,6 @@ fun ControlCenterDrawer(
     hiddenAppsCount: Int,
     ambientScreensaverEnabled: Boolean,
     updateState: ApkUpdateState,
-    onAutoFocus: () -> Unit,
     onAutoKeystone: () -> Unit,
     onSleepAmbient: () -> Unit,
     onOpenWifi: () -> Unit,
@@ -154,35 +152,22 @@ fun ControlCenterDrawer(
 
             GlassDivider()
 
-            // Quick Controls Grid (Projector Calibration + System)
+            // Quick Controls Grid (2x2 + full-width TV Settings tile)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ControlCenterQuickTile(
-                        title = "Auto Focus",
-                        subtitle = "Lens Calibration",
-                        icon = Icons.Rounded.CenterFocusStrong,
-                        active = false,
-                        onClick = onAutoFocus,
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(firstFocusRequester),
-                    )
-                    ControlCenterQuickTile(
                         title = "Auto Keystone",
                         subtitle = "Screen Align",
                         icon = Icons.Rounded.CropFree,
                         active = false,
                         onClick = onAutoKeystone,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(firstFocusRequester),
                     )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
                     ControlCenterQuickTile(
                         title = "Ambient",
                         subtitle = "Dim & Sleep",
@@ -191,6 +176,11 @@ fun ControlCenterDrawer(
                         onClick = onSleepAmbient,
                         modifier = Modifier.weight(1f),
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     ControlCenterQuickTile(
                         title = "Wi-Fi",
                         subtitle = systemStatus.networkLabel,
@@ -203,11 +193,6 @@ fun ControlCenterDrawer(
                         onClick = onOpenWifi,
                         modifier = Modifier.weight(1f),
                     )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
                     ControlCenterQuickTile(
                         title = "Bluetooth",
                         subtitle = systemStatus.bluetoothDeviceName ?: "Audio & Remotes",
@@ -220,15 +205,16 @@ fun ControlCenterDrawer(
                         onClick = onOpenBluetooth,
                         modifier = Modifier.weight(1f),
                     )
-                    ControlCenterQuickTile(
-                        title = "TV Settings",
-                        subtitle = "Android System",
-                        icon = Icons.Rounded.Settings,
-                        active = false,
-                        onClick = onOpenSystemSettings,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
+                ControlCenterQuickTile(
+                    title = "TV Settings",
+                    subtitle = "Android System",
+                    icon = Icons.Rounded.Settings,
+                    active = false,
+                    onClick = onOpenSystemSettings,
+                    horizontal = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             GlassDivider()

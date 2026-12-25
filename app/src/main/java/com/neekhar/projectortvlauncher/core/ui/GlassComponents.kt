@@ -193,7 +193,8 @@ fun GlassActionButton(
 }
 
 /**
- * Compact 2x2 quick-control tile for the tvOS Control Center drawer.
+ * Compact quick-control tile for the tvOS Control Center drawer.
+ * Supports both square 2-column tiles ([horizontal] = false) and full-width tiles ([horizontal] = true).
  */
 @Composable
 fun ControlCenterQuickTile(
@@ -203,11 +204,12 @@ fun ControlCenterQuickTile(
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontal: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.055f else 1.0f,
+        targetValue = if (focused) (if (horizontal) 1.035f else 1.055f) else 1.0f,
         animationSpec = spring(
             dampingRatio = 0.72f,
             stiffness = 460f,
@@ -236,59 +238,102 @@ fun ControlCenterQuickTile(
         else -> ArcColors.textPrimary
     }
 
-    Column(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(bgColor)
-            .border(
-                width = if (focused) 1.25.dp else 0.75.dp,
-                brush = specularBorderBrush(focused = focused),
-                shape = shape,
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(14.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(iconCircleBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(18.dp),
-            )
+    val tileModifier = modifier
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
         }
-        Spacer(Modifier.height(10.dp))
-        Column {
-            Text(
-                text = title,
-                color = titleColor,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = subtitle,
-                color = subColor,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        .clip(shape)
+        .background(bgColor)
+        .border(
+            width = if (focused) 1.25.dp else 0.75.dp,
+            brush = specularBorderBrush(focused = focused),
+            shape = shape,
+        )
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick,
+        )
+        .padding(14.dp)
+
+    if (horizontal) {
+        Row(
+            modifier = tileModifier,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(iconCircleBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = titleColor,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    color = subColor,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    } else {
+        Column(
+            modifier = tileModifier,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(iconCircleBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Column {
+                Text(
+                    text = title,
+                    color = titleColor,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    color = subColor,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -35,10 +35,7 @@ class LauncherBringIntoViewSpec(
     /** Returns the (negative) scroll delta that restores the list top, or null if [offset] is not in the top section. */
     private fun distanceToTopFor(childLeadingEdge: Float): Float? {
         val visible = listState.layoutInfo.visibleItemsInfo
-        val topItems = visible.filter { it.key in topSectionKeys }
-        if (topItems.isEmpty()) return null
-        val sectionEnd = topItems.maxOf { it.offset + it.size }
-        if (childLeadingEdge >= sectionEnd) return null
+        if (visible.none { it.key in topSectionKeys && childLeadingEdge < it.offset + it.size }) return null
 
         val first = visible.firstOrNull() ?: return null
         val scrolledFromTop = when (first.index) {

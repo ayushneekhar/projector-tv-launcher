@@ -1,6 +1,7 @@
 package com.neekhar.projectortvlauncher.ui
 
 import android.content.Context
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
@@ -18,7 +19,13 @@ import com.neekhar.projectortvlauncher.data.jellyfin.JellyfinTopShelfParser
 import com.neekhar.projectortvlauncher.data.jellyfin.TopShelfMediaItem
 import com.neekhar.projectortvlauncher.data.jellyfin.TopShelfResult
 import com.neekhar.projectortvlauncher.data.system.ProjectorCalibration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -26,7 +33,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class LauncherOverlay {
@@ -81,9 +87,10 @@ class LauncherViewModel(
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
     private var allInstalledApps: List<InstalledApp> = emptyList()
-    private var hasLoadedApps: Boolean = false
     private var currentConfig: LauncherConfig = LauncherConfig()
-    private var lastJellyfinSyncMs: Long = 0L
+    private var homeResumed = false
+    private var nextShelfRefreshMs = 0L
+    private var remotePlayJob: Job? = null
     private var quickConnectJob: Job? = null
     private var toastJob: Job? = null
     private var jellyfinFetchJob: Job? = null
@@ -91,24 +98,34 @@ class LauncherViewModel(
     init {
         bootstrap()
         observePackageChanges()
-        observeConfigUpdates()
+        viewModelScope.launch {
+            container.systemStatus.status.map { it.isNetworkConnected }.distinctUntilChanged().collect { online ->
+                if (online) {
+                    refreshJellyfinTopShelf()
+                } else {
+                    cancelShelfFetch()
+                    nextShelfRefreshMs = 0L
+                }
+            }
+        }
     }
 
     private fun bootstrap() {
         viewModelScope.launch {
             val (loadedConfig, loadedApps) = coroutineScope {
-                val configDeferred = async { container.preferences.loadConfig() }
+                val configDeferred = async(Dispatchers.IO) { container.preferences.loadConfig() }
                 val appsDeferred = async { container.appRepository.loadInstalledApps() }
                 configDeferred.await() to appsDeferred.await()
             }
 
             currentConfig = loadedConfig
             allInstalledApps = loadedApps
-            hasLoadedApps = true
             container.idleTracker.autoAmbientEnabled = loadedConfig.ambientScreensaverEnabled
 
-            val cachedItems = JellyfinTopShelfParser.decodeCachedItems(loadedConfig.cachedJellyfinTopShelfJson)
-            val organized = LauncherAppOrganizer.organize(loadedApps, loadedConfig)
+            val (cachedItems, organized) = withContext(Dispatchers.Default) {
+                JellyfinTopShelfParser.decodeCachedItems(loadedConfig.cachedJellyfinTopShelfJson) to
+                    LauncherAppOrganizer.organize(loadedApps, loadedConfig)
+            }
 
             _uiState.update { state ->
                 val currentDockFocus = state.focusedDockPackage
@@ -141,57 +158,22 @@ class LauncherViewModel(
                 )
             }
 
-            if (loadedConfig.jellyfin.isConnected) {
-                refreshJellyfinTopShelf(force = true)
-            }
+            refreshJellyfinTopShelf()
         }
     }
 
     private fun observePackageChanges() {
         viewModelScope.launch {
-            container.appRepository.observePackageChanges().collect {
+            container.appRepository.observePackageChanges().collectLatest {
                 delay(300L)
-                reloadAppsInternal(persistInitialDockIfNeeded = false)
+                reloadAppsInternal()
             }
         }
     }
 
-    private fun observeConfigUpdates() {
-        viewModelScope.launch {
-            container.preferences.configFlow.collect { cfg ->
-                val withDevice = cfg.copy(
-                    jellyfin = cfg.jellyfin.copy(
-                        deviceId = cfg.jellyfin.deviceId.ifBlank { currentConfig.jellyfin.deviceId },
-                    ),
-                )
-                currentConfig = withDevice
-                container.idleTracker.autoAmbientEnabled = withDevice.ambientScreensaverEnabled
-                if (hasLoadedApps) {
-                    applyOrganization(allInstalledApps, withDevice)
-                }
-            }
-        }
-    }
-
-    private suspend fun reloadAppsInternal(persistInitialDockIfNeeded: Boolean) {
-        val loaded = container.appRepository.loadInstalledApps()
-        allInstalledApps = loaded
-        hasLoadedApps = true
-        val organized = applyOrganization(loaded, currentConfig)
-
-        if (persistInitialDockIfNeeded && !currentConfig.dockInitialized && organized.effectivePinnedPackages.isNotEmpty()) {
-            currentConfig = currentConfig.copy(
-                dockInitialized = true,
-                pinnedPackages = organized.effectivePinnedPackages,
-                gridOrderPackages = organized.effectiveGridOrderPackages,
-            )
-            container.preferences.saveLayout(
-                pinnedPackages = organized.effectivePinnedPackages,
-                gridOrderPackages = organized.effectiveGridOrderPackages,
-                hiddenPackages = currentConfig.hiddenPackages,
-                dockInitialized = true,
-            )
-        }
+    private suspend fun reloadAppsInternal() {
+        allInstalledApps = container.appRepository.loadInstalledApps()
+        applyOrganization(allInstalledApps, currentConfig)
     }
 
     private fun applyOrganization(
@@ -209,8 +191,6 @@ class LauncherViewModel(
                 gridApps = organized.gridApps,
                 hiddenApps = organized.hiddenApps,
                 focusedDockPackage = currentDockFocus,
-                jellyfinConnection = config.jellyfin,
-                ambientScreensaverEnabled = config.ambientScreensaverEnabled,
             )
         }
     }
@@ -247,13 +227,17 @@ class LauncherViewModel(
             finishReorder()
             return
         }
-        val launched = container.appRepository.launchApp(app)
-        if (!launched) {
-            showToast("Unable to open ${app.label}")
+        viewModelScope.launch {
+            if (!container.appRepository.launchApp(app)) showToast("Unable to open ${app.label}")
         }
     }
 
     fun launchTopShelfItem(item: TopShelfMediaItem) {
+        remotePlayJob?.cancel()
+        remotePlayJob = viewModelScope.launch { launchAndResume(item) }
+    }
+
+    private suspend fun launchAndResume(item: TopShelfMediaItem) {
         val jellyfinApp = allInstalledApps.firstOrNull {
             it.packageName == InstalledApp.JELLYFIN_PROJECTOR_PKG
         } ?: allInstalledApps.firstOrNull {
@@ -280,7 +264,7 @@ class LauncherViewModel(
         // Dispatch targeted Jellyfin Remote Play command to Jellyfin Projector TV for 1-click resume
         val conn = _uiState.value.jellyfinConnection
         if (conn.isConnected) {
-            container.appScope.launch {
+            withTimeoutOrNull(8_000L) {
                 container.jellyfinClient.dispatchRemotePlayToLocalApp(conn, item)
             }
         }
@@ -379,6 +363,7 @@ class LauncherViewModel(
 
     fun finishReorder() {
         if (_uiState.value.reorderingPackage != null) {
+            saveLayout(currentConfig)
             _uiState.update { it.copy(reorderingPackage = null) }
             showToast("App order saved")
         }
@@ -437,13 +422,13 @@ class LauncherViewModel(
         )
         currentConfig = updated
         applyOrganization(allInstalledApps, updated)
+        // A held D-pad updates the UI immediately. Commit the final order once.
+        if (!_uiState.value.isReordering) saveLayout(updated)
+    }
+
+    private fun saveLayout(config: LauncherConfig) {
         viewModelScope.launch {
-            container.preferences.saveLayout(
-                pinnedPackages = pinned,
-                gridOrderPackages = gridOrder,
-                hiddenPackages = hidden,
-                dockInitialized = true,
-            )
+            container.preferences.saveLayout(config.pinnedPackages, config.gridOrderPackages, config.hiddenPackages)
         }
     }
 
@@ -492,6 +477,7 @@ class LauncherViewModel(
     }
 
     fun handleHomeReset() {
+        if (_uiState.value.isReordering) saveLayout(currentConfig)
         cancelQuickConnect()
         _uiState.update { state ->
             state.copy(
@@ -499,6 +485,7 @@ class LauncherViewModel(
                 contextMenuApp = null,
                 reorderingPackage = null,
                 focusedDockPackage = state.dockApps.firstOrNull()?.packageName,
+                focusedAppPackage = state.dockApps.firstOrNull()?.packageName ?: state.gridApps.firstOrNull()?.packageName,
                 activeTopShelfIndex = 0,
             )
         }
@@ -545,13 +532,15 @@ class LauncherViewModel(
     fun reloadAppsAndClearCache(context: Context) {
         viewModelScope.launch {
             container.appRepository.clearTileCache()
-            runCatching {
-                val loader = SingletonImageLoader.get(context.applicationContext)
-                loader.memoryCache?.clear()
-                loader.diskCache?.clear()
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val loader = SingletonImageLoader.get(context.applicationContext)
+                    loader.memoryCache?.clear()
+                    loader.diskCache?.clear()
+                }
             }
             _uiState.update { it.copy(cacheEpoch = it.cacheEpoch + 1) }
-            reloadAppsInternal(persistInitialDockIfNeeded = false)
+            reloadAppsInternal()
             if (_uiState.value.jellyfinConnection.isConnected) {
                 refreshJellyfinTopShelf(force = true)
             }
@@ -561,21 +550,47 @@ class LauncherViewModel(
 
     // ------------------------------------------------------------------ Jellyfin Top Shelf Auth & Sync
 
+    fun onHomeResumed() {
+        homeResumed = true
+        refreshJellyfinTopShelf()
+    }
+
+    fun onHomePaused() {
+        homeResumed = false
+        cancelShelfFetch()
+        cancelQuickConnect()
+        if (_uiState.value.isReordering) saveLayout(currentConfig)
+    }
+
+    private fun cancelShelfFetch() {
+        jellyfinFetchJob?.cancel()
+        jellyfinFetchJob = null
+        _uiState.update { it.copy(isLoadingJellyfin = false) }
+    }
+
     fun refreshJellyfinTopShelf(force: Boolean = false) {
         val conn = _uiState.value.jellyfinConnection
-        if (!conn.isConnected) return
-        val now = System.currentTimeMillis()
-        if (!force && (now - lastJellyfinSyncMs) < 15_000L && _uiState.value.jellyfinItems.isNotEmpty()) {
-            return
-        }
-        lastJellyfinSyncMs = now
+        if (!homeResumed || !conn.isConnected) return
+        if (!force && (!container.systemStatus.status.value.isNetworkConnected ||
+                jellyfinFetchJob?.isActive == true || SystemClock.elapsedRealtime() < nextShelfRefreshMs)
+        ) return
 
-        jellyfinFetchJob?.cancel()
+        cancelShelfFetch()
         jellyfinFetchJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingJellyfin = true, jellyfinError = null) }
-            when (val res = container.jellyfinClient.fetchTopShelfItems(conn)) {
+            val client = container.jellyfinClient
+            // Wi-Fi can reconnect before the LAN server has finished waking.
+            var result = client.fetchTopShelfItems(conn)
+            for (backoff in listOf(4_000L, 12_000L, 30_000L)) {
+                if (result !is TopShelfResult.Err || result.statusCode != 0) break
+                delay(backoff)
+                result = client.fetchTopShelfItems(conn)
+            }
+            nextShelfRefreshMs = SystemClock.elapsedRealtime() + 30_000L
+            when (val res = result) {
                 is TopShelfResult.Ok -> {
                     val items = res.data
+                    val changed = _uiState.value.jellyfinItems != items
                     _uiState.update { state ->
                         val safeIdx = state.activeTopShelfIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
                         state.copy(
@@ -585,8 +600,10 @@ class LauncherViewModel(
                             jellyfinError = null,
                         )
                     }
-                    val encoded = JellyfinTopShelfParser.encodeCachedItems(items)
-                    container.preferences.saveCachedJellyfinTopShelfJson(encoded)
+                    if (changed) {
+                        val encoded = withContext(Dispatchers.Default) { JellyfinTopShelfParser.encodeCachedItems(items) }
+                        container.preferences.saveCachedJellyfinTopShelfJson(encoded)
+                    }
                 }
                 is TopShelfResult.Err -> {
                     _uiState.update {
@@ -612,7 +629,6 @@ class LauncherViewModel(
                     quickConnectStatus = "Contacting Jellyfin server…",
                 )
             }
-            container.preferences.saveJellyfinServerUrl(serverUrl)
             val deviceId = container.preferences.getOrCreateDeviceId()
 
             val infoRes = container.jellyfinClient.getPublicInfo(serverUrl, deviceId)
@@ -649,51 +665,58 @@ class LauncherViewModel(
                 )
             }
 
-            // Poll for up to 3 minutes
-            repeat(90) {
-                if (!isActive) return@launch
-                delay(2_000L)
-                val pollRes = container.jellyfinClient.pollQuickConnect(serverUrl, deviceId, qc.secret)
-                if (pollRes is TopShelfResult.Ok && pollRes.data.authenticated) {
-                    val authRes = container.jellyfinClient.authenticateWithQuickConnect(
-                        serverUrl = serverUrl,
-                        deviceId = deviceId,
-                        secret = qc.secret,
-                    )
-                    when (authRes) {
-                        is TopShelfResult.Ok -> {
-                            val saved = container.preferences.saveJellyfinConnection(
-                                serverUrl = serverUrl,
-                                accessToken = authRes.data.accessToken,
-                                userId = authRes.data.user.id,
-                                username = authRes.data.user.name,
-                                serverName = serverName,
+            // Include slow requests in the three-minute deadline.
+            val approved = withTimeoutOrNull(180_000L) {
+                var approved = false
+                while (!approved) {
+                    delay(2_000L)
+                    val poll = container.jellyfinClient.pollQuickConnect(serverUrl, deviceId, qc.secret)
+                    approved = poll is TopShelfResult.Ok && poll.data.authenticated
+                }
+                true
+            }
+            if (approved == true) {
+                val authRes = container.jellyfinClient.authenticateWithQuickConnect(
+                    serverUrl = serverUrl,
+                    deviceId = deviceId,
+                    secret = qc.secret,
+                )
+                when (authRes) {
+                    is TopShelfResult.Ok -> {
+                        cancelShelfFetch()
+                        val saved = container.preferences.saveJellyfinConnection(
+                            serverUrl = serverUrl,
+                            accessToken = authRes.data.accessToken,
+                            userId = authRes.data.user.id,
+                            username = authRes.data.user.name,
+                            serverName = serverName,
+                        )
+                        _uiState.update {
+                            it.copy(
+                                jellyfinConnection = saved,
+                            jellyfinItems = emptyList(),
+                            activeTopShelfIndex = 0,
+                                isAuthenticatingJellyfin = false,
+                                quickConnectCode = null,
+                                quickConnectStatus = null,
+                                jellyfinAuthError = null,
+                                activeOverlay = LauncherOverlay.NONE,
                             )
-                            _uiState.update {
-                                it.copy(
-                                    jellyfinConnection = saved,
-                                    isAuthenticatingJellyfin = false,
-                                    quickConnectCode = null,
-                                    quickConnectStatus = null,
-                                    jellyfinAuthError = null,
-                                    activeOverlay = LauncherOverlay.NONE,
-                                )
-                            }
-                            showToast("Linked Jellyfin (${saved.username.ifBlank { serverName }})")
-                            refreshJellyfinTopShelf(force = true)
-                            return@launch
                         }
-                        is TopShelfResult.Err -> {
-                            _uiState.update {
-                                it.copy(
-                                    isAuthenticatingJellyfin = false,
-                                    quickConnectCode = null,
-                                    quickConnectStatus = null,
-                                    jellyfinAuthError = authRes.message,
-                                )
-                            }
-                            return@launch
+                        showToast("Linked Jellyfin (${saved.username.ifBlank { serverName }})")
+                        refreshJellyfinTopShelf(force = true)
+                        return@launch
+                    }
+                    is TopShelfResult.Err -> {
+                        _uiState.update {
+                            it.copy(
+                                isAuthenticatingJellyfin = false,
+                                quickConnectCode = null,
+                                quickConnectStatus = null,
+                                jellyfinAuthError = authRes.message,
+                            )
                         }
+                        return@launch
                     }
                 }
             }
@@ -732,7 +755,7 @@ class LauncherViewModel(
         }
         cancelQuickConnect()
         val serverUrl = LauncherPreferences.normalizeServerUrl(rawServerUrl)
-        viewModelScope.launch {
+        quickConnectJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isAuthenticatingJellyfin = true,
@@ -753,6 +776,7 @@ class LauncherViewModel(
                 )
             ) {
                 is TopShelfResult.Ok -> {
+                    cancelShelfFetch()
                     val saved = container.preferences.saveJellyfinConnection(
                         serverUrl = serverUrl,
                         accessToken = authRes.data.accessToken,
@@ -763,6 +787,8 @@ class LauncherViewModel(
                     _uiState.update {
                         it.copy(
                             jellyfinConnection = saved,
+                            jellyfinItems = emptyList(),
+                            activeTopShelfIndex = 0,
                             isAuthenticatingJellyfin = false,
                             jellyfinAuthError = null,
                             activeOverlay = LauncherOverlay.NONE,
@@ -785,6 +811,8 @@ class LauncherViewModel(
 
     fun disconnectJellyfin() {
         cancelQuickConnect()
+        cancelShelfFetch()
+        remotePlayJob?.cancel()
         viewModelScope.launch {
             container.preferences.clearJellyfinConnection()
             _uiState.update {

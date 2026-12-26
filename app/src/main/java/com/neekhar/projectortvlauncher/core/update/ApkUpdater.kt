@@ -7,8 +7,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
+import com.neekhar.projectortvlauncher.core.network.awaitText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -234,8 +238,8 @@ class ApkUpdater(
         if (!silent) {
             _state.value = ApkUpdateState.Checking
         }
-        val currentVersion = installedVersionName()
         return withContext(Dispatchers.IO) {
+            val currentVersion = installedVersionName()
             try {
                 val (status, body) = fetchText(ApkUpdateLogic.githubLatestReleaseApiUrl(repo), timeoutSec = 10)
                 val parsed = ApkUpdateLogic.parseGithubReleaseJson(status, body).getOrThrow()
@@ -250,6 +254,7 @@ class ApkUpdater(
                     Result.success(null)
                 }
             } catch (e: CancellationException) {
+                if (!silent) _state.compareAndSet(ApkUpdateState.Checking, ApkUpdateState.Idle)
                 throw e
             } catch (e: Exception) {
                 if (!silent) {
@@ -279,10 +284,14 @@ class ApkUpdater(
 
             val expectedSha = release.sha256.ifBlank {
                 release.sha256SumsUrl?.let { sumsUrl ->
-                    runCatching {
+                    try {
                         val (code, text) = fetchText(sumsUrl, timeoutSec = 8)
                         if (code in 200..299) ApkUpdateLogic.parseSha256FromSums(text, release.assetName) else ""
-                    }.getOrDefault("")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        ""
+                    }
                 }.orEmpty()
             }
 
@@ -310,35 +319,47 @@ class ApkUpdater(
                 .header("Cache-Control", "no-cache")
                 .build()
 
-            dlClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("APK download failed (HTTP ${resp.code})")
-                }
-                val body = resp.body ?: throw IllegalStateException("Empty APK response")
-                val total = body.contentLength().takeIf { it > 0L } ?: release.sizeBytes.coerceAtLeast(0L)
-                var downloaded = 0L
-                var lastEmit = 0L
-                val buf = ByteArray(32 * 1024)
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile).use { out ->
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read < 0) break
-                            out.write(buf, 0, read)
-                            downloaded += read
-                            if (downloaded - lastEmit >= 64 * 1024 || (total > 0L && downloaded >= total)) {
-                                lastEmit = downloaded
-                                val prog = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                                _state.value = ApkUpdateState.Downloading(
-                                    release = release,
-                                    bytesDownloaded = downloaded,
-                                    totalBytes = total,
-                                    progress = prog,
-                                )
+            // Join the writer before removing the partial file, even on cancellation.
+            supervisorScope {
+                val call = dlClient.newCall(req)
+                val writer = async(Dispatchers.IO) {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("APK download failed (HTTP ${resp.code})")
+                        }
+                        val body = resp.body ?: throw IllegalStateException("Empty APK response")
+                        val total = body.contentLength().takeIf { it > 0L } ?: release.sizeBytes.coerceAtLeast(0L)
+                        var downloaded = 0L
+                        var lastEmit = 0L
+                        val buf = ByteArray(32 * 1024)
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile).use { out ->
+                                while (true) {
+                                    ensureActive()
+                                    val read = input.read(buf)
+                                    if (read < 0) break
+                                    out.write(buf, 0, read)
+                                    downloaded += read
+                                    if (downloaded - lastEmit >= 64 * 1024 || (total > 0L && downloaded >= total)) {
+                                        lastEmit = downloaded
+                                        val prog = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                        _state.value = ApkUpdateState.Downloading(
+                                            release = release,
+                                            bytesDownloaded = downloaded,
+                                            totalBytes = total,
+                                            progress = prog,
+                                        )
+                                    }
+                                }
+                                out.flush()
                             }
                         }
-                        out.flush()
                     }
+                }
+                try {
+                    writer.await()
+                } finally {
+                    if (!writer.isCompleted) call.cancel()
                 }
             }
 
@@ -362,6 +383,7 @@ class ApkUpdater(
             Result.success(targetFile)
         } catch (e: CancellationException) {
             partFile.delete()
+            _state.value = ApkUpdateState.UpdateAvailable(release)
             throw e
         } catch (e: Exception) {
             partFile.delete()
@@ -400,9 +422,9 @@ class ApkUpdater(
         }
     }
 
-    private fun fetchText(url: String, timeoutSec: Long): Pair<Int, String> {
+    private suspend fun fetchText(url: String, timeoutSec: Long): Pair<Int, String> {
         val reqClient = baseOkHttpClient.newBuilder()
-            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .callTimeout(timeoutSec, TimeUnit.SECONDS)
             .readTimeout(timeoutSec, TimeUnit.SECONDS)
             .build()
         val req = Request.Builder()
@@ -411,8 +433,6 @@ class ApkUpdater(
             .header("Accept", "application/vnd.github+json")
             .header("Cache-Control", "no-cache")
             .build()
-        reqClient.newCall(req).execute().use { resp ->
-            return resp.code to resp.body?.string().orEmpty()
-        }
+        return reqClient.newCall(req).awaitText()
     }
 }

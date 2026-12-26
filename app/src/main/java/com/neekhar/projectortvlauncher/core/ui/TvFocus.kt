@@ -3,6 +3,7 @@ package com.neekhar.projectortvlauncher.core.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import kotlinx.coroutines.delay
 
@@ -20,8 +21,7 @@ suspend fun FocusRequester.requestFocusWithRetry(
     repeat(maxAttempts) { attempt ->
         withFrameNanos { }
         val requested = runCatching {
-            requestFocus()
-            true
+            requestFocus(FocusDirection.Enter)
         }.getOrDefault(false)
         if (requested) {
             if (isTargetFocused == null) return true

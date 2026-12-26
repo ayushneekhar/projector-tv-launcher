@@ -58,6 +58,9 @@ class MainActivity : ComponentActivity() {
             tracker.recordUserActivity()
             return true
         }
+        if (swallowedWakeKeyCode == event.keyCode && event.repeatCount > 0 &&
+            event.action == KeyEvent.ACTION_DOWN
+        ) return true
         if (event.action == KeyEvent.ACTION_UP && swallowedWakeKeyCode == event.keyCode) {
             swallowedWakeKeyCode = null
             return true

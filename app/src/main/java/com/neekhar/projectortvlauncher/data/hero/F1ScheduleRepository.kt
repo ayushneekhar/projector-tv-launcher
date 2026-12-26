@@ -1,6 +1,12 @@
 package com.neekhar.projectortvlauncher.data.hero
 
 import android.content.Context
+import android.os.SystemClock
+import com.neekhar.projectortvlauncher.core.network.awaitText
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
@@ -44,24 +50,50 @@ fun parseSchedule(raw: String): List<RaceSession> {
     }.sortedBy { it.start }
 }
 
-class F1ScheduleRepository(context: Context, private val client: OkHttpClient) {
-    private val file = File(context.filesDir, "f1.json")
+class F1ScheduleRepository(private val context: Context, client: OkHttpClient) {
+    private val file by lazy { File(context.filesDir, "f1.json") }
+    private val http = client.newBuilder().connectTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS).build()
+    private val mutex = Mutex()
+    private var memory: List<RaceSession>? = null
+    private var lastSuccess = 0L
+    private var retryAfter = 0L
 
-    suspend fun load() = withContext(Dispatchers.IO) {
+    private fun readCache(): List<RaceSession> {
+        memory?.let { return it }
         val cached = runCatching { parseSchedule(file.readText()) }.getOrDefault(emptyList())
-        if (cached.isNotEmpty() && System.currentTimeMillis() - file.lastModified() in 0L until 43_200_000L) {
-            return@withContext cached
-        }
-        runCatching {
-            val request = Request.Builder().url("https://api.jolpi.ca/ergast/f1/current.json").build()
-            val raw = client.newCall(request).execute().use {
-                check(it.isSuccessful)
-                requireNotNull(it.body).string()
+        if (cached.isNotEmpty()) lastSuccess = file.lastModified()
+        memory = cached
+        return cached
+    }
+
+    suspend fun cached(): List<RaceSession> = withContext(Dispatchers.IO) {
+        mutex.withLock { readCache() }
+    }
+
+    suspend fun refreshIfNeeded(): List<RaceSession> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cached = readCache()
+            val age = System.currentTimeMillis() - lastSuccess
+            if ((cached.isNotEmpty() && age in 0L until 43_200_000L) ||
+                SystemClock.elapsedRealtime() < retryAfter
+            ) return@withLock cached
+            try {
+                val request = Request.Builder().url("https://api.jolpi.ca/ergast/f1/current.json").build()
+                val (code, raw) = http.newCall(request).awaitText()
+                check(code in 200..299)
+                val parsed = parseSchedule(raw)
+                check(parsed.isNotEmpty())
+                memory = parsed
+                lastSuccess = System.currentTimeMillis()
+                runCatching { File(file.parentFile, "f1.tmp").apply { writeText(raw) }.renameTo(file) }
+                parsed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                retryAfter = SystemClock.elapsedRealtime() + 60_000L
+                cached
             }
-            val parsed = parseSchedule(raw)
-            check(parsed.isNotEmpty())
-            File(file.parentFile, "f1.tmp").apply { writeText(raw) }.renameTo(file)
-            parsed
-        }.getOrDefault(cached)
+        }
     }
 }

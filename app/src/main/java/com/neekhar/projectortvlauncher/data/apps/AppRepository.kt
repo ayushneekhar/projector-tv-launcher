@@ -94,20 +94,28 @@ class AppRepository(
         }
     }
 
-    fun launchApp(app: InstalledApp, extras: Map<String, Any>? = null): Boolean {
-        return launchPackage(
-            packageName = app.packageName,
-            activityName = app.activityName,
-            extras = extras,
-        )
+    suspend fun launchApp(app: InstalledApp, extras: Map<String, Any>? = null): Boolean {
+        // Discovery already resolved the exported launcher component. Avoid Binder lookups
+        // on the OK key path, retaining a fallback if the app changed since discovery.
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(if (app.isLeanback) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER)
+            component = ComponentName(app.packageName, app.activityName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        return start(intent, extras) || launchPackage(app.packageName, extras)
     }
 
-    fun launchPackage(
+    suspend fun launchPackage(
         packageName: String,
-        activityName: String? = null,
         extras: Map<String, Any>? = null,
     ): Boolean {
-        val intent = buildLaunchIntent(packageName, activityName) ?: return false
+        val intent = withContext(Dispatchers.IO) {
+            buildLaunchIntent(packageName)
+        } ?: return false
+        return start(intent, extras)
+    }
+
+    private fun start(intent: Intent, extras: Map<String, Any>?): Boolean {
         extras?.forEach { (k, v) ->
             when (v) {
                 is String -> intent.putExtra(k, v)
@@ -196,22 +204,16 @@ class AppRepository(
         }
     }
 
-    fun clearTileCache() {
+    suspend fun clearTileCache() {
         artworkStore.clearCache()
     }
 
-    private fun buildLaunchIntent(packageName: String, activityName: String?): Intent? {
+    private fun buildLaunchIntent(packageName: String): Intent? {
         pm.getLeanbackLaunchIntentForPackage(packageName)?.let { leanback ->
             return leanback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
         pm.getLaunchIntentForPackage(packageName)?.let { standard ->
             return standard.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-        if (!activityName.isNullOrBlank()) {
-            return Intent(Intent.ACTION_MAIN).apply {
-                component = ComponentName(packageName, activityName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
         }
         return null
     }

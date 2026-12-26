@@ -2,7 +2,6 @@ package com.neekhar.projectortvlauncher.ui.grid
 
 import android.os.SystemClock
 import android.view.KeyEvent as AndroidKeyEvent
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -10,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -28,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +44,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,24 +84,16 @@ fun AppCardTile(
 ) {
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
+    var focused by remember(app.packageName) { mutableStateOf(false) }
 
     var holdJob by remember { mutableStateOf<Job?>(null) }
     var isCenterDown by remember { mutableStateOf(false) }
     var longPressFired by remember { mutableStateOf(false) }
     var centerDownAtMs by remember { mutableStateOf(0L) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(app.packageName) {
         onDispose {
             holdJob?.cancel()
-        }
-    }
-
-    LaunchedEffect(focused) {
-        if (!focused) {
-            holdJob?.cancel()
-            isCenterDown = false
-            longPressFired = false
         }
     }
 
@@ -117,8 +105,8 @@ fun AppCardTile(
             else -> 1.0f
         },
         animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = 460f,
+            dampingRatio = 0.88f,
+            stiffness = 780f,
         ),
         label = "tileScale",
     )
@@ -131,7 +119,7 @@ fun AppCardTile(
             ),
         )
     }
-    val tileRequest = remember(app.packageName, app.lastUpdateTime, app.versionCode, app.hasBanner, cacheEpoch) {
+    val tileRequest = remember(app, cacheEpoch) {
         app.toTileRequest(cacheEpoch)
     }
 
@@ -152,8 +140,13 @@ fun AppCardTile(
                 .background(ArcColors.surface)
                 .focusRequester(focusRequester)
                 .onFocusChanged { state ->
+                    focused = state.isFocused
                     if (state.isFocused) {
                         onFocused()
+                    } else {
+                        holdJob?.cancel()
+                        isCenterDown = false
+                        longPressFired = false
                     }
                 }
                 .onPreviewKeyEvent { keyEvent ->
@@ -222,7 +215,7 @@ fun AppCardTile(
                                             onLongClick()
                                         }
                                     }
-                                } else if (!longPressFired &&
+                                } else if (isCenterDown && !longPressFired &&
                                     (keyEvent.nativeKeyEvent.repeatCount >= 4 ||
                                         (SystemClock.uptimeMillis() - centerDownAtMs) >= 440L)
                                 ) {
@@ -238,7 +231,7 @@ fun AppCardTile(
                                 val wasDown = isCenterDown
                                 isCenterDown = false
                                 longPressFired = false
-                                if (wasDown && !wasLongPress) {
+                                if (wasDown && !wasLongPress && !keyEvent.nativeKeyEvent.isCanceled) {
                                     onClick()
                                 }
                                 return@onPreviewKeyEvent true
@@ -281,7 +274,7 @@ fun AppCardTile(
                     .border(
                         width = when {
                             isReordering -> 2.dp
-                            focused -> 1.35.dp
+                            focused -> 1.75.dp
                             else -> 0.75.dp
                         },
                         brush = specularBorderBrush(
@@ -335,16 +328,10 @@ fun AppCardLabel(
     isReordering: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
     val titleAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = 110),
         label = "tileLabelAlpha",
-    )
-    val titleOffsetDp by animateDpAsState(
-        targetValue = if (visible) 0.dp else 4.dp,
-        animationSpec = tween(durationMillis = 150),
-        label = "tileLabelOffset",
     )
     Text(
         text = if (isReordering) "Move · ${app.label}" else app.label,
@@ -359,7 +346,7 @@ fun AppCardLabel(
             .padding(horizontal = 2.dp)
             .graphicsLayer {
                 alpha = titleAlpha
-                translationY = with(density) { titleOffsetDp.toPx() }
+                translationY = (1f - titleAlpha) * 4.dp.toPx()
             },
     )
 }

@@ -1,13 +1,11 @@
 package com.neekhar.projectortvlauncher.ui.topshelf
 
-import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +37,11 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +64,8 @@ import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Scale
+import com.neekhar.projectortvlauncher.data.apps.AppIconRequest
 import com.neekhar.projectortvlauncher.core.storage.JellyfinConnection
 import com.neekhar.projectortvlauncher.core.theme.ArcColors
 import com.neekhar.projectortvlauncher.core.theme.ArcMetrics
@@ -82,7 +88,7 @@ fun TopShelfBackdropLayer(
     jellyfinItems: List<TopShelfMediaItem>,
     activeTopShelfIndex: Int,
     cacheEpoch: Int,
-    scrollDimFraction: Float,
+    scrollDimFraction: () -> Float,
     heroArt: String?,
     modifier: Modifier = Modifier,
 ) {
@@ -112,8 +118,15 @@ fun TopShelfBackdropLayer(
         backdropData?.let { data ->
             ImageRequest.Builder(context)
                 .data(data)
-                .apply { if (heroArt != null) size(96, 96) }
-                .crossfade(220)
+                .apply {
+                    when {
+                        hasJellyfinBackdrop -> size(960, 540)
+                        heroArt != null -> size(96, 96)
+                        else -> size(640, 360)
+                    }
+                }
+                .scale(Scale.FIT)
+                .crossfade(150)
                 .build()
         }
     }
@@ -121,9 +134,8 @@ fun TopShelfBackdropLayer(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(410.dp)
             .graphicsLayer {
-                alpha = (1f - scrollDimFraction * 0.85f).coerceIn(0.12f, 1f)
+                alpha = (1f - scrollDimFraction() * 0.85f).coerceIn(0.12f, 1f)
             },
     ) {
         if (backdropImageRequest != null) {
@@ -183,6 +195,7 @@ fun TopShelfBackdropLayer(
 @Composable
 fun TopShelfForegroundStage(
     heroes: HeroState,
+    cacheEpoch: Int,
     onLaunch: (InstalledApp) -> Unit,
     onToggle: (String) -> Unit,
     focusedDockApp: InstalledApp?,
@@ -234,7 +247,7 @@ fun TopShelfForegroundStage(
                 )
             }
             focusedDockApp != null -> {
-                AppHero(focusedDockApp, heroes, topShelfFirstRequester, statusPillRequester,
+                AppHero(focusedDockApp, heroes, cacheEpoch, topShelfFirstRequester, statusPillRequester,
                     dockReturnRequester, onLaunch, onToggle)
             }
         }
@@ -330,7 +343,8 @@ private fun JellyfinTopShelfContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 14.dp),
-            contentPadding = PaddingValues(horizontal = ArcMetrics.SafeHorizontal),
+            state = rememberLazyListState(initialFirstVisibleItemIndex = activeIndex),
+            contentPadding = PaddingValues(horizontal = ArcMetrics.SafeHorizontal, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             itemsIndexed(
@@ -341,7 +355,7 @@ private fun JellyfinTopShelfContent(
                     item = item,
                     modifier = Modifier
                         .then(
-                            if (index == 0) {
+                            if (index == activeIndex) {
                                 Modifier.focusRequester(firstCardRequester)
                             } else {
                                 Modifier
@@ -369,12 +383,12 @@ private fun TopShelfMediaCard(
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (focused) 1.07f else 1.0f,
         animationSpec = spring(
-            dampingRatio = 0.74f,
-            stiffness = 460f,
+            dampingRatio = 0.88f,
+            stiffness = 780f,
         ),
         label = "topShelfCardScale",
     )
@@ -391,7 +405,10 @@ private fun TopShelfMediaCard(
             }
             .clip(cardShape)
             .background(ArcColors.surface)
-            .onFocusChanged { if (it.isFocused) onFocused() }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -399,8 +416,11 @@ private fun TopShelfMediaCard(
             ),
     ) {
         if (!item.thumbUrl.isNullOrBlank()) {
+            val context = LocalContext.current
             AsyncImage(
-                model = item.thumbUrl,
+                model = remember(context, item.thumbUrl) {
+                    ImageRequest.Builder(context).data(item.thumbUrl).size(384, 216).scale(Scale.FIT).build()
+                },
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -482,7 +502,7 @@ private fun TopShelfMediaCard(
             modifier = Modifier
                 .fillMaxSize()
                 .border(
-                    width = if (focused) 1.35.dp else 0.75.dp,
+                    width = if (focused) 1.75.dp else 0.75.dp,
                     brush = specularBorderBrush(focused = focused),
                     shape = cardShape,
                 ),
@@ -613,6 +633,7 @@ private fun JellyfinEmptyConnectedTopShelf(
 internal fun AppHero(
     app: InstalledApp,
     heroes: HeroState,
+    cacheEpoch: Int,
     first: FocusRequester,
     above: FocusRequester,
     below: FocusRequester?,
@@ -621,11 +642,16 @@ internal fun AppHero(
     compact: Boolean = false,
 ) {
     val pkg = app.packageName
-    val now by produceState(System.currentTimeMillis(), pkg, heroes.history[pkg], heroes.schedule) {
-        do {
-            value = System.currentTimeMillis()
-            kotlinx.coroutines.delay(if (heroes.history[pkg]?.isPlaying == true) 1000L else 15000L)
-        } while (pkg in heroes.history || pkg == F1_PACKAGE)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val history = heroes.history[pkg]
+    val now by produceState(System.currentTimeMillis(), lifecycle, pkg, history, heroes.schedule) {
+        if (history == null && pkg != F1_PACKAGE) return@produceState
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                value = System.currentTimeMillis()
+                kotlinx.coroutines.delay(if (history?.isPlaying == true && history.durationMs > 0) 1_000L else 60_000L)
+            }
+        }
     }
     val kind = heroes.select(pkg, now)
     val media = heroes.history[pkg]?.takeIf { kind == HeroKind.MEDIA }
@@ -655,14 +681,9 @@ internal fun AppHero(
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         if (media == null && race == null) {
-            val context = LocalContext.current
-            val icon by produceState<Pair<String, android.graphics.Bitmap>?>(null, pkg, app.lastUpdateTime) {
-                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching { pkg to context.packageManager.getApplicationIcon(pkg).toBitmap(192, 192) }.getOrNull()
-                }
-            }
+            val icon = remember(app, cacheEpoch) { AppIconRequest(app.toTileRequest(cacheEpoch)) }
             AsyncImage(
-                model = icon?.takeIf { it.first == pkg }?.second ?: app.toTileRequest(), contentDescription = null,
+                model = icon, contentDescription = null,
                 modifier = Modifier.size(if (compact) 80.dp else 108.dp)
                     .clip(RoundedCornerShape(20.dp)),
                 contentScale = ContentScale.Fit,

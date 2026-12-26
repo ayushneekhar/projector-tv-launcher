@@ -1,12 +1,12 @@
 package com.neekhar.projectortvlauncher.data.jellyfin
 
 import com.neekhar.projectortvlauncher.BuildConfig
+import com.neekhar.projectortvlauncher.core.network.awaitText
 import com.neekhar.projectortvlauncher.core.storage.JellyfinConnection
 import com.neekhar.projectortvlauncher.core.storage.LauncherPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
@@ -29,9 +29,8 @@ class JellyfinTopShelfClient(
 ) {
     private val json = JellyfinTopShelfParser.json
     private val httpClient: OkHttpClient = baseOkHttpClient.newBuilder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -132,9 +131,9 @@ class JellyfinTopShelfClient(
         )
 
     suspend fun fetchTopShelfItems(connection: JellyfinConnection): TopShelfResult<List<TopShelfMediaItem>> =
-        coroutineScope {
+        withContext(Dispatchers.IO) {
             if (!connection.isConnected) {
-                return@coroutineScope TopShelfResult.Err(401, "Jellyfin not linked")
+                return@withContext TopShelfResult.Err(401, "Jellyfin not linked")
             }
             val uid = enc(connection.userId)
             val baseUrl = LauncherPreferences.normalizeServerUrl(connection.serverUrl)
@@ -164,7 +163,7 @@ class JellyfinTopShelfClient(
             val nextUpRes = nextUpDef.await()
 
             if (resumeRes is TopShelfResult.Err && nextUpRes is TopShelfResult.Err) {
-                return@coroutineScope resumeRes
+                return@withContext resumeRes
             }
 
             val resumeJson = (resumeRes as? TopShelfResult.Ok)?.data.orEmpty()
@@ -176,6 +175,11 @@ class JellyfinTopShelfClient(
                 nextUpJson = nextUpJson,
                 maxItems = 12,
             )
+            // A partial outage must not erase a usable offline shelf.
+            if (merged.isEmpty()) {
+                if (resumeRes is TopShelfResult.Err) return@withContext resumeRes
+                if (nextUpRes is TopShelfResult.Err) return@withContext nextUpRes
+            }
             TopShelfResult.Ok(merged)
         }
 
@@ -206,6 +210,7 @@ class JellyfinTopShelfClient(
                 bodyJson = null,
                 serializer = ListSerializer(JfSessionDto.serializer()),
             )
+            if (sessionsRes is TopShelfResult.Err && sessionsRes.statusCode in 400..499) return false
             val sessions = (sessionsRes as? TopShelfResult.Ok)?.data.orEmpty()
             val target = JellyfinTopShelfParser.findLocalProjectorSession(
                 sessions = sessions,
@@ -245,8 +250,8 @@ class JellyfinTopShelfClient(
         token: String?,
         bodyJson: String?,
         serializer: KSerializer<T>,
-    ): TopShelfResult<T> {
-        return when (val raw = executeRaw(baseUrl, method, path, deviceId, token, bodyJson)) {
+    ): TopShelfResult<T> = withContext(Dispatchers.IO) {
+        when (val raw = executeRaw(baseUrl, method, path, deviceId, token, bodyJson)) {
             is TopShelfResult.Err -> raw
             is TopShelfResult.Ok -> {
                 runCatching {
@@ -267,32 +272,29 @@ class JellyfinTopShelfClient(
         token: String?,
         bodyJson: String?,
     ): TopShelfResult<String> = withContext(Dispatchers.IO) {
-        val url = "${baseUrl.trimEnd('/')}$path"
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Authorization", buildAuthHeader(deviceId = deviceId, token = token))
-            .header("Accept", "application/json")
-
-        when (method.uppercase()) {
-            "POST" -> reqBuilder.post((bodyJson ?: "").toRequestBody(JSON_MEDIA_TYPE))
-            "DELETE" -> reqBuilder.delete()
-            else -> reqBuilder.get()
-        }
-
         try {
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    TopShelfResult.Ok(text, resp.code)
-                } else {
-                    val hint = when (resp.code) {
-                        401 -> "Invalid credentials or expired token"
-                        403 -> "Access denied"
-                        404 -> "Endpoint not found on server"
-                        else -> "Server returned HTTP ${resp.code}"
+            val request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}$path")
+                .header("Authorization", buildAuthHeader(deviceId = deviceId, token = token))
+                .header("Accept", "application/json")
+                .apply {
+                    when (method.uppercase()) {
+                        "POST" -> post((bodyJson ?: "").toRequestBody(JSON_MEDIA_TYPE))
+                        "DELETE" -> delete()
+                        else -> get()
                     }
-                    TopShelfResult.Err(resp.code, hint)
+                }.build()
+            val (code, text) = httpClient.newCall(request).awaitText()
+            if (code in 200..299) {
+                TopShelfResult.Ok(text, code)
+            } else {
+                val hint = when (code) {
+                    401 -> "Invalid credentials or expired token"
+                    403 -> "Access denied"
+                    404 -> "Endpoint not found on server"
+                    else -> "Server returned HTTP $code"
                 }
+                TopShelfResult.Err(code, hint)
             }
         } catch (e: CancellationException) {
             throw e

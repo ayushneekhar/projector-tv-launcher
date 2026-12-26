@@ -38,8 +38,8 @@ object ArcColors {
     val glassModal = Color(0xF0121212)
 
     // Crisp specular edge rims (no neon glow)
-    val specularTop = Color(0x66FFFFFF)      // 40% white top-lit rim
-    val specularBottom = Color(0x1EFFFFFF)   // 12% white bottom rim
+    val specularTop = Color(0xB3FFFFFF)      // 70% white top-lit rim
+    val specularBottom = Color(0x61FFFFFF)   // 38% white bottom rim
     val specularSubtleTop = Color(0x24FFFFFF)
     val specularSubtleBottom = Color(0x0AFFFFFF)
     val hairline = Color(0xFF262626)

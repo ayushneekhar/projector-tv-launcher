@@ -31,7 +31,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -56,10 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neekhar.projectortvlauncher.LauncherContainer
@@ -67,11 +67,13 @@ import com.neekhar.projectortvlauncher.core.theme.ArcColors
 import com.neekhar.projectortvlauncher.core.theme.ArcMetrics
 import com.neekhar.projectortvlauncher.core.ui.AmbientScreensaverOverlay
 import com.neekhar.projectortvlauncher.core.ui.FocusNavigationMath
+import com.neekhar.projectortvlauncher.core.ui.IdleStage
 import com.neekhar.projectortvlauncher.core.ui.LauncherBringIntoViewSpec
 import com.neekhar.projectortvlauncher.core.ui.requestFocusWithRetry
 import com.neekhar.projectortvlauncher.core.update.ApkRelease
 import com.neekhar.projectortvlauncher.core.update.ApkUpdateState
 import com.neekhar.projectortvlauncher.core.update.InstallLaunchResult
+import com.neekhar.projectortvlauncher.data.apps.InstalledApp
 import com.neekhar.projectortvlauncher.service.RemoteKeyHookPolicy
 import com.neekhar.projectortvlauncher.ui.controlcenter.ControlCenterDrawer
 import com.neekhar.projectortvlauncher.ui.controlcenter.StatusClockPill
@@ -133,30 +135,33 @@ fun LauncherRoot(container: LauncherContainer) {
     var focusRestoreNonce by remember { mutableIntStateOf(0) }
     var hasAppliedInitialDockFocus by remember { mutableStateOf(false) }
 
-    // Refresh Jellyfin Continue Watching when returning from another app
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshJellyfinTopShelf(force = false)
+    val connected = systemStatus.isNetworkConnected
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onHomeResumed()
+        onPauseOrDispose { viewModel.onHomePaused() }
+    }
+
+    var checkedUpdates by remember { mutableStateOf(false) }
+    LaunchedEffect(lifecycleOwner, connected) {
+        if (!connected || checkedUpdates) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!checkedUpdates) {
+                delay(3_500L)
+                container.apkUpdater.checkForUpdate(silent = true)
+                checkedUpdates = true
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
     }
 
-    // Silent GitHub Releases update check shortly after boot
-    LaunchedEffect(container.apkUpdater) {
-        delay(3_500L)
-        container.apkUpdater.checkForUpdate(silent = true)
-    }
-
-    // Periodic idle evaluator for 5-minute projector-safe ambient screensaver
-    LaunchedEffect(container.idleTracker) {
-        while (true) {
-            delay(5_000L)
-            container.idleTracker.evaluateNow()
+    LaunchedEffect(lifecycleOwner, idleStage, uiState.ambientScreensaverEnabled) {
+        if (idleStage != IdleStage.ACTIVE ||
+            !uiState.ambientScreensaverEnabled
+        ) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val tracker = container.idleTracker
+            while (tracker.evaluateNow() == IdleStage.ACTIVE) {
+                delay(tracker.remainingMs().coerceAtLeast(1L))
+            }
         }
     }
 
@@ -209,12 +214,13 @@ fun LauncherRoot(container: LauncherContainer) {
         requesterFor(movingPkg).requestFocusWithRetry()
     }
 
-    val scrollDimFraction by remember {
-        derivedStateOf {
-            when {
-                listState.firstVisibleItemIndex >= 2 -> 1f
-                listState.firstVisibleItemIndex == 1 -> 0.65f
-                else -> (listState.firstVisibleItemScrollOffset / 240f).coerceIn(0f, 0.65f)
+    // Only the graphics layer observes the pixel offset during a focus glide.
+    val scrollDimFraction: () -> Float = remember(listState) {
+        {
+            when (listState.firstVisibleItemIndex) {
+                0 -> (listState.firstVisibleItemScrollOffset / 240f).coerceIn(0f, 0.65f)
+                1 -> 0.65f
+                else -> 1f
             }
         }
     }
@@ -225,8 +231,10 @@ fun LauncherRoot(container: LauncherContainer) {
         }
     }
 
-    val dockRequesters = uiState.dockApps.map { requesterFor(it.packageName) }
-    val gridFirstRowRequesters = uiState.gridApps.take(ArcMetrics.GridColumns).map { requesterFor(it.packageName) }
+    val dockRequesters = remember(uiState.dockApps) { uiState.dockApps.map { requesterFor(it.packageName) } }
+    val gridFirstRowRequesters = remember(uiState.gridApps) {
+        uiState.gridApps.take(ArcMetrics.GridColumns).map { requesterFor(it.packageName) }
+    }
     val gridRows = remember(uiState.gridApps) { uiState.gridApps.chunked(ArcMetrics.GridColumns) }
 
     val gridHeroApp = uiState.gridApps.firstOrNull {
@@ -235,13 +243,23 @@ fun LauncherRoot(container: LauncherContainer) {
     val heroApp = gridHeroApp ?: uiState.focusedDockApp
     val gridHeroRequester = remember { FocusRequester() }
     val playback by container.mediaHeroes.state.collectAsStateWithLifecycle()
-    val schedule by androidx.compose.runtime.produceState(emptyList<RaceSession>(), heroApp?.packageName) {
-        while (heroApp?.packageName == F1_PACKAGE) {
-            value = container.f1.load()
-            kotlinx.coroutines.delay(30 * 60_000L)
+    val showSchedule = heroApp?.packageName == F1_PACKAGE && idleStage == IdleStage.ACTIVE
+    val schedule by androidx.compose.runtime.produceState(
+        emptyList<RaceSession>(), lifecycleOwner, showSchedule, connected,
+    ) {
+        if (!showSchedule) return@produceState
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            value = container.f1.cached()
+            if (connected) {
+                delay(250L)
+                while (true) {
+                    value = container.f1.refreshIfNeeded()
+                    delay(30 * 60_000L)
+                }
+            }
         }
     }
-    val heroes = playback.copy(schedule = schedule)
+    val heroes = remember(playback, schedule) { playback.copy(schedule = schedule) }
     val heroPackage = heroApp?.packageName.orEmpty()
     val heroArt = heroes.history[heroPackage]?.albumArt?.takeIf {
         heroApp?.isJellyfin == false && heroes.select(heroPackage, System.currentTimeMillis()) == HeroKind.MEDIA
@@ -377,15 +395,18 @@ fun LauncherRoot(container: LauncherContainer) {
                 .focusGroup(),
         ) {
             // Full-bleed Top Shelf ambient/cinema backdrop melting behind the Floating Dock
-            TopShelfBackdropLayer(
-                heroArt = heroArt,
-                focusedDockApp = heroApp,
-                jellyfinConnection = uiState.jellyfinConnection,
-                jellyfinItems = uiState.jellyfinItems,
-                activeTopShelfIndex = uiState.activeTopShelfIndex,
-                cacheEpoch = uiState.cacheEpoch,
-                scrollDimFraction = scrollDimFraction,
-            )
+            if (gridHeroApp == null) {
+                TopShelfBackdropLayer(
+                    heroArt = heroArt,
+                    focusedDockApp = heroApp,
+                    jellyfinConnection = uiState.jellyfinConnection,
+                    jellyfinItems = uiState.jellyfinItems,
+                    activeTopShelfIndex = uiState.activeTopShelfIndex,
+                    cacheEpoch = uiState.cacheEpoch,
+                    scrollDimFraction = scrollDimFraction,
+                    modifier = Modifier.height(410.dp),
+                )
+            }
 
             if (uiState.isLoadingApps && uiState.dockApps.isEmpty()) {
                 Box(
@@ -408,10 +429,11 @@ fun LauncherRoot(container: LauncherContainer) {
                         contentPadding = PaddingValues(bottom = 52.dp),
                     ) {
                         // 1. Dynamic Top Shelf Stage (~52-54% viewport height)
-                        item(key = TOP_SHELF_ITEM_KEY) {
+                        item(key = TOP_SHELF_ITEM_KEY, contentType = TOP_SHELF_ITEM_KEY) {
                             CompositionLocalProvider(LocalBringIntoViewSpec provides defaultBringIntoViewSpec) {
                                 TopShelfForegroundStage(
                                     heroes = heroes,
+                                    cacheEpoch = uiState.cacheEpoch,
                                     onLaunch = viewModel::launchApp,
                                     onToggle = container.mediaHeroes::toggle,
                                     focusedDockApp = uiState.focusedDockApp,
@@ -433,7 +455,7 @@ fun LauncherRoot(container: LauncherContainer) {
 
                         // 2. Floating Frosted 6-Slot Top Row Dock
                         if (uiState.dockApps.isNotEmpty()) {
-                            item(key = DOCK_ITEM_KEY) {
+                            item(key = DOCK_ITEM_KEY, contentType = DOCK_ITEM_KEY) {
                                 FloatingDockRow(
                                     dockApps = uiState.dockApps,
                                     gridCount = uiState.gridApps.size,
@@ -457,7 +479,7 @@ fun LauncherRoot(container: LauncherContainer) {
 
                         // 3. Clean Spatial Separator & All Apps Header
                         if (uiState.gridApps.isNotEmpty()) {
-                            item(key = "apps_grid_header") {
+                            item(key = "apps_grid_header", contentType = "header") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -488,60 +510,19 @@ fun LauncherRoot(container: LauncherContainer) {
                             // 4. 6-Column All Apps Grid (aligned cleanly with Floating Dock columns)
                             itemsIndexed(
                                 items = gridRows,
-                                key = { rowIndex, rowApps ->
-                                    "grid_row_${rowIndex}_${rowApps.firstOrNull()?.packageName.orEmpty()}"
-                                },
+                                key = { rowIndex, _ -> "grid_row_$rowIndex" },
+                                contentType = { _, _ -> "apps" },
                             ) { rowIndex, rowApps ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(
-                                            start = ArcMetrics.SafeHorizontal,
-                                            end = ArcMetrics.SafeHorizontal,
-                                            bottom = 14.dp,
-                                        ),
-                                    horizontalArrangement = Arrangement.spacedBy(ArcMetrics.ColumnGap),
-                                    verticalAlignment = Alignment.Top,
-                                ) {
-                                    for (col in 0 until ArcMetrics.GridColumns) {
-                                        val app = rowApps.getOrNull(col)
-                                        if (app != null) {
-                                            val globalIndex = rowIndex * ArcMetrics.GridColumns + col
-                                            val isTopRow = FocusNavigationMath.isTopGridRow(globalIndex)
-                                            val upDockIdx = if (isTopRow) {
-                                                FocusNavigationMath.gridFirstRowIndexToDockColumn(
-                                                    gridIndex = globalIndex,
-                                                    dockCount = uiState.dockApps.size,
-                                                )
-                                            } else {
-                                                null
-                                            }
-                                            val upDockRequester = upDockIdx?.let { dockRequesters.getOrNull(it) }
-
-                                            AppCardTile(
-                                                app = app,
-                                                cacheEpoch = uiState.cacheEpoch,
-                                                focusRequester = requesterFor(app.packageName),
-                                                isReordering = uiState.reorderingPackage == app.packageName,
-                                                onFocused = { viewModel.onGridAppFocused(app) },
-                                                onClick = { viewModel.launchApp(app) },
-                                                onLongClick = { viewModel.openContextMenu(app) },
-                                                onReorderMove = { dir -> viewModel.moveReorderingApp(dir) },
-                                                onFinishReorder = viewModel::finishReorder,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .focusProperties {
-                                                        if (gridHeroApp == app && col == 0) left = gridHeroRequester
-                                                        if (uiState.reorderingPackage == null && upDockRequester != null) {
-                                                            up = if (gridHeroApp == app) gridHeroRequester else upDockRequester
-                                                        }
-                                                    },
-                                            )
-                                        } else {
-                                            Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
-                                }
+                                AppGridRow(
+                                    apps = rowApps,
+                                    firstRow = rowIndex == 0,
+                                    dockRequesters = dockRequesters,
+                                    requesterFor = requesterFor,
+                                    gridHeroRequester = gridHeroRequester,
+                                    cacheEpoch = uiState.cacheEpoch,
+                                    reorderingPackage = uiState.reorderingPackage,
+                                    viewModel = viewModel,
+                                )
                             }
                         }
                     }
@@ -553,11 +534,11 @@ fun LauncherRoot(container: LauncherContainer) {
                 Box(Modifier.fillMaxWidth().height(144.dp).background(ArcColors.canvas)) {
                     TopShelfBackdropLayer(
                         gridHeroApp, uiState.jellyfinConnection, emptyList(), 0, uiState.cacheEpoch,
-                        0f, heroArt,
+                        { 0f }, heroArt, Modifier.fillMaxSize(),
                     )
                     AppHero(
-                        gridHeroApp, heroes, gridHeroRequester,
-                        if (gridHeroApp in uiState.gridApps.take(ArcMetrics.GridColumns))
+                        gridHeroApp, heroes, uiState.cacheEpoch, gridHeroRequester,
+                        if (gridRows.firstOrNull()?.contains(gridHeroApp) == true)
                             activeDockReturnRequester ?: statusPillRequester else statusPillRequester,
                         requesterFor(gridHeroApp.packageName), viewModel::launchApp,
                         container.mediaHeroes::toggle, compact = true,
@@ -711,6 +692,57 @@ fun LauncherRoot(container: LauncherContainer) {
             stage = idleStage,
             backdropUrls = ambientBackdrops,
         )
+    }
+}
+
+// Focus changes only update the hero and the old/new tiles. The row has no dependency
+// on the selected package, clock, download progress or playback metadata.
+@Composable
+private fun AppGridRow(
+    apps: List<InstalledApp>,
+    firstRow: Boolean,
+    dockRequesters: List<FocusRequester>,
+    requesterFor: (String) -> FocusRequester,
+    gridHeroRequester: FocusRequester,
+    cacheEpoch: Int,
+    reorderingPackage: String?,
+    viewModel: LauncherViewModel,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = ArcMetrics.SafeHorizontal, end = ArcMetrics.SafeHorizontal, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(ArcMetrics.ColumnGap),
+        verticalAlignment = Alignment.Top,
+    ) {
+        for (col in 0 until ArcMetrics.GridColumns) {
+            val app = apps.getOrNull(col)
+            if (app == null) {
+                Spacer(Modifier.weight(1f))
+                continue
+            }
+            val dock = FocusNavigationMath.gridFirstRowIndexToDockColumn(col, dockRequesters.size)
+                ?.let { dockRequesters[it] }
+            AppCardTile(
+                app = app,
+                cacheEpoch = cacheEpoch,
+                focusRequester = requesterFor(app.packageName),
+                isReordering = reorderingPackage == app.packageName,
+                onFocused = { viewModel.onGridAppFocused(app) },
+                onClick = { viewModel.launchApp(app) },
+                onLongClick = { viewModel.openContextMenu(app) },
+                onReorderMove = { viewModel.moveReorderingApp(it) },
+                onFinishReorder = viewModel::finishReorder,
+                modifier = Modifier.weight(1f).focusProperties {
+                    if (reorderingPackage == null) {
+                        if (col == 0 && !app.isJellyfin) left = gridHeroRequester
+                        if (firstRow) {
+                            if (!app.isJellyfin) up = gridHeroRequester
+                            else if (dock != null) up = dock
+                        }
+                    }
+                },
+            )
+        }
     }
 }
 

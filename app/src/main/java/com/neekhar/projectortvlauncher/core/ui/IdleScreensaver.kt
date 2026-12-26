@@ -27,6 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import coil3.request.ImageRequest
+import coil3.size.Scale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -54,7 +60,7 @@ enum class IdleStage {
 class IdleTracker(
     private val monoClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    private val _lastActivityMonoMs = MutableStateFlow(monoClockMs())
+    @Volatile private var lastActivityMonoMs = monoClockMs()
     private val _stage = MutableStateFlow(IdleStage.ACTIVE)
     val stage: StateFlow<IdleStage> = _stage.asStateFlow()
 
@@ -62,7 +68,7 @@ class IdleTracker(
     var autoAmbientEnabled: Boolean = true
 
     fun recordUserActivity() {
-        _lastActivityMonoMs.value = monoClockMs()
+        lastActivityMonoMs = monoClockMs()
         if (_stage.value != IdleStage.ACTIVE) {
             _stage.value = IdleStage.ACTIVE
         }
@@ -72,11 +78,13 @@ class IdleTracker(
         _stage.value = IdleStage.AMBIENT
     }
 
+    fun remainingMs(): Long = (AMBIENT_THRESHOLD_MS - (monoClockMs() - lastActivityMonoMs)).coerceAtLeast(0L)
+
     fun evaluateNow(nowMonoMs: Long = monoClockMs()): IdleStage {
         if (!autoAmbientEnabled) {
             return _stage.value
         }
-        val elapsed = (nowMonoMs - _lastActivityMonoMs.value).coerceAtLeast(0L)
+        val elapsed = (nowMonoMs - lastActivityMonoMs).coerceAtLeast(0L)
         if (elapsed >= AMBIENT_THRESHOLD_MS && _stage.value != IdleStage.AMBIENT) {
             _stage.value = IdleStage.AMBIENT
         }
@@ -103,19 +111,24 @@ fun AmbientScreensaverOverlay(
     var backdropIdx by remember { mutableIntStateOf(0) }
     var driftStep by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(visible, backdropUrls.size) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(visible, backdropUrls.size, lifecycle) {
         if (!visible) return@LaunchedEffect
-        var tick = 0
-        while (true) {
-            nowEpochMs = System.currentTimeMillis()
-            if (tick > 0 && tick % 45 == 0 && backdropUrls.isNotEmpty()) {
-                backdropIdx = (backdropIdx + 1) % backdropUrls.size
-            }
-            if (tick > 0 && tick % 60 == 0) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowEpochMs = System.currentTimeMillis()
+                delay(60_000L - nowEpochMs % 60_000L)
                 driftStep = (driftStep + 1) % 6
             }
-            tick++
-            delay(1_000L)
+        }
+    }
+    LaunchedEffect(visible, backdropUrls.size, lifecycle) {
+        if (!visible || backdropUrls.size < 2) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(45_000L)
+                backdropIdx = (backdropIdx + 1) % backdropUrls.size
+            }
         }
     }
 
@@ -145,8 +158,11 @@ fun AmbientScreensaverOverlay(
         ) {
             val bgUrl = backdropUrls.takeIf { it.isNotEmpty() }?.let { it[backdropIdx % it.size] }
             if (!bgUrl.isNullOrBlank()) {
+                val context = LocalContext.current
                 AsyncImage(
-                    model = bgUrl,
+                    model = remember(context, bgUrl) {
+                        ImageRequest.Builder(context).data(bgUrl).size(960, 540).scale(Scale.FIT).build()
+                    },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alpha = 0.16f,

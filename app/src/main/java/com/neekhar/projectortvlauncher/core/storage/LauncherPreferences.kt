@@ -110,6 +110,7 @@ class LauncherPreferences internal constructor(
         val cleanUrl = normalizeServerUrl(serverUrl)
         val deviceId = getOrCreateDeviceId()
         dataStore.edit { prefs ->
+            prefs.remove(KEY_JF_CACHED_JSON)
             prefs[KEY_JF_SERVER_URL] = cleanUrl
             prefs[KEY_JF_ACCESS_TOKEN] = accessToken.trim()
             prefs[KEY_JF_USER_ID] = userId.trim()
@@ -125,12 +126,6 @@ class LauncherPreferences internal constructor(
             serverName = serverName.trim(),
             deviceId = deviceId,
         )
-    }
-
-    suspend fun saveJellyfinServerUrl(serverUrl: String) {
-        dataStore.edit { prefs ->
-            prefs[KEY_JF_SERVER_URL] = normalizeServerUrl(serverUrl)
-        }
     }
 
     suspend fun saveCachedJellyfinTopShelfJson(rawJson: String) {

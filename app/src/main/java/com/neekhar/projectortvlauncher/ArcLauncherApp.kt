@@ -13,6 +13,8 @@ import com.neekhar.projectortvlauncher.core.update.ApkUpdater
 import com.neekhar.projectortvlauncher.data.apps.AppArtworkStore
 import com.neekhar.projectortvlauncher.data.apps.AppHeroBackdropFetcher
 import com.neekhar.projectortvlauncher.data.apps.AppHeroBackdropKeyer
+import com.neekhar.projectortvlauncher.data.apps.AppIconFetcherFactory
+import com.neekhar.projectortvlauncher.data.apps.AppIconKeyer
 import com.neekhar.projectortvlauncher.data.apps.AppRepository
 import com.neekhar.projectortvlauncher.data.apps.AppTileFetcher
 import com.neekhar.projectortvlauncher.data.apps.AppTileKeyer
@@ -40,7 +42,13 @@ class LauncherContainer(application: Application) {
             .build()
     }
 
-    val mediaHeroes = com.neekhar.projectortvlauncher.data.hero.MediaSessionHeroRepository(application, appScope)
+    val mediaHeroes by lazy { com.neekhar.projectortvlauncher.data.hero.MediaSessionHeroRepository(application, appScope) }
+    val artworkClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
     val f1 by lazy { com.neekhar.projectortvlauncher.data.hero.F1ScheduleRepository(application, okHttpClient) }
     val preferences: LauncherPreferences = LauncherPreferences(application)
     val artworkStore: AppArtworkStore = AppArtworkStore(application)
@@ -71,11 +79,13 @@ class ArcLauncherApp : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(context)
             .components {
+                add(AppIconKeyer())
+                add(AppIconFetcherFactory(container.artworkStore))
                 add(AppTileKeyer())
                 add(AppTileFetcher.Factory(container.artworkStore))
                 add(AppHeroBackdropKeyer())
                 add(AppHeroBackdropFetcher.Factory(container.artworkStore))
-                add(OkHttpNetworkFetcherFactory(callFactory = { container.okHttpClient }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { container.artworkClient }))
             }
             .memoryCache {
                 MemoryCache.Builder()

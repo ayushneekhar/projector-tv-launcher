@@ -24,6 +24,10 @@ import coil3.fetch.ImageFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -45,60 +49,55 @@ import kotlin.math.roundToInt
 class AppArtworkStore(context: Context) {
     private val appContext = context.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
-    private val tileCacheDir: File = File(appContext.cacheDir, "app_tiles").apply { mkdirs() }
-    private val heroCacheDir: File = File(appContext.cacheDir, "app_heroes").apply { mkdirs() }
+    private val tileCacheDir by lazy { File(appContext.cacheDir, "app_tiles") }
+    private val heroCacheDir by lazy { File(appContext.cacheDir, "app_heroes") }
+    private val artworkIo = Dispatchers.IO.limitedParallelism(2)
+    private val tileLocks = Array(16) { Mutex() }
     private val paletteCache = ConcurrentHashMap<String, TilePalette>()
 
-    fun cachedPalette(packageName: String): TilePalette? = paletteCache[packageName]
-
-    fun clearCache() {
+    suspend fun clearCache() = withContext(artworkIo) {
         paletteCache.clear()
         tileCacheDir.listFiles()?.forEach { runCatching { it.delete() } }
         heroCacheDir.listFiles()?.forEach { runCatching { it.delete() } }
     }
 
-    suspend fun loadOrRenderTile(request: AppTileRequest): Bitmap = withContext(Dispatchers.IO) {
-        val safeFileName = sanitizeFileName(
-            "${request.packageName}_${request.versionCode}_${request.lastUpdateTime}.webp",
-        )
-        val cachedFile = File(tileCacheDir, safeFileName)
-
-        if (cachedFile.isFile && cachedFile.length() > 0L) {
-            decodeRgb565File(cachedFile)?.let { return@withContext it }
-        }
-
-        val rendered = renderTileBitmap(request)
-        saveWebpAtomically(tileCacheDir, cachedFile, rendered)
-        rendered
+    suspend fun loadIcon(request: AppTileRequest): Bitmap = withContext(artworkIo) {
+        loadIconDrawable(request.packageName, request.activityName)?.let {
+            renderDrawableFit(it, 192, 192)
+        } ?: loadOrRenderTile(request)
     }
 
-    suspend fun loadOrRenderHeroBackdrop(request: AppHeroBackdropRequest): Bitmap = withContext(Dispatchers.IO) {
+    suspend fun loadOrRenderTile(request: AppTileRequest): Bitmap = withContext(artworkIo) {
+        // A cold hero and its visible tile can arrive together. Serialize the file, never
+        // share a bitmap that the hero will recycle with a painter still on screen.
+        val name = sanitizeFileName("${request.packageName}_${request.versionCode}_${request.lastUpdateTime}.webp")
+        val cachedFile = File(tileCacheDir, name)
+        tileLocks[name.hashCode() and tileLocks.lastIndex].withLock {
+            if (cachedFile.isFile) decodeRgb565File(cachedFile)?.let { return@withLock it }
+            ensureActive()
+            val rendered = renderTileBitmap(request)
+            ensureActive()
+            saveWebpAtomically(tileCacheDir, cachedFile, rendered)
+            rendered
+        }
+    }
+
+    suspend fun loadOrRenderHeroBackdrop(request: AppHeroBackdropRequest): Bitmap = withContext(artworkIo) {
         val safeFileName = sanitizeFileName(
             "${request.packageName}_${request.versionCode}_${request.lastUpdateTime}_${request.hasBanner}.webp",
         )
         val cachedFile = File(heroCacheDir, safeFileName)
+        if (cachedFile.isFile) decodeRgb565File(cachedFile)?.let { return@withContext it }
 
-        if (cachedFile.isFile && cachedFile.length() > 0L) {
-            decodeRgb565File(cachedFile)?.let { return@withContext it }
-        }
-
-        val palette = paletteCache[request.packageName] ?: run {
-            val tile = loadOrRenderTile(
-                AppTileRequest(
-                    packageName = request.packageName,
-                    activityName = request.activityName,
-                    lastUpdateTime = request.lastUpdateTime,
-                    versionCode = request.versionCode,
-                    hasBanner = request.hasBanner,
-                    cacheEpoch = request.cacheEpoch,
-                ),
-            )
-            val extracted = paletteCache[request.packageName] ?: extractPaletteFromBitmap(tile).also {
-                paletteCache[request.packageName] = it
-            }
-            tile.recycle()
-            extracted
-        }
+        val tileRequest = AppTileRequest(
+            request.packageName, request.activityName, request.lastUpdateTime, request.versionCode,
+            request.hasBanner, request.cacheEpoch,
+        )
+        val key = tileRequest.stableKey
+        val tile = if (request.hasBanner || paletteCache[key] == null) loadOrRenderTile(tileRequest) else null
+        val palette = paletteCache[key] ?: tile?.let { extractPaletteFromBitmap(it) }
+            ?: TilePaletteExtractor.DEFAULT_PALETTE
+        ensureActive()
 
         // Render a smooth 640x360 RGB_565 cinematic dark wash with baked-in legibility scrims
         val w = HERO_WIDTH
@@ -137,15 +136,7 @@ class AppArtworkStore(context: Context) {
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), spotPaint)
 
         // Soft watermark of native banner on the right side if the app provides one
-        val bannerDrawable = if (request.hasBanner) {
-            loadBannerDrawable(request.packageName, request.activityName)
-        } else {
-            null
-        }
-        if (bannerDrawable != null) {
-            val bw = 320
-            val bh = 180
-            val bannerBmp = renderDrawableCenterCrop(bannerDrawable, bw, bh)
+        if (request.hasBanner && tile != null) {
             val dst = RectF(w * 0.44f, h * 0.14f, w * 0.94f, h * 0.64f)
             val roundedPath = Path().apply { addRoundRect(dst, 22f, 22f, Path.Direction.CW) }
             canvas.save()
@@ -153,10 +144,10 @@ class AppArtworkStore(context: Context) {
             val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 alpha = 96
             }
-            canvas.drawBitmap(bannerBmp, null, dst, imgPaint)
+            canvas.drawBitmap(tile, null, dst, imgPaint)
             canvas.restore()
-            bannerBmp.recycle()
         }
+        tile?.recycle()
 
         // Bake horizontal editorial legibility scrim directly into the hero bitmap
         val horizontalScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -197,6 +188,7 @@ class AppArtworkStore(context: Context) {
         }
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), verticalScrimPaint)
 
+        ensureActive()
         saveWebpAtomically(heroCacheDir, cachedFile, out)
         out
     }
@@ -210,15 +202,15 @@ class AppArtworkStore(context: Context) {
 
         if (bannerDrawable != null) {
             val bmp = renderDrawableCenterCrop(bannerDrawable, TILE_WIDTH, TILE_HEIGHT)
-            paletteCache[request.packageName] = extractPaletteFromBitmap(bmp)
+            paletteCache[request.stableKey] = extractPaletteFromBitmap(bmp)
             return bmp
         }
 
         val iconDrawable = loadIconDrawable(request.packageName, request.activityName)
-        return synthesizeAdaptiveTile(request.packageName, iconDrawable)
+        return synthesizeAdaptiveTile(request.stableKey, iconDrawable)
     }
 
-    private fun synthesizeAdaptiveTile(packageName: String, iconDrawable: Drawable?): Bitmap {
+    private fun synthesizeAdaptiveTile(key: String, iconDrawable: Drawable?): Bitmap {
         val out = Bitmap.createBitmap(TILE_WIDTH, TILE_HEIGHT, Bitmap.Config.RGB_565)
         val canvas = Canvas(out)
 
@@ -228,7 +220,7 @@ class AppArtworkStore(context: Context) {
         } else {
             TilePaletteExtractor.DEFAULT_PALETTE
         }
-        paletteCache[packageName] = palette
+        paletteCache[key] = palette
 
         // 1. Deep projector-safe diagonal brand gradient
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -375,19 +367,18 @@ class AppArtworkStore(context: Context) {
         }
         runCatching {
             if (!dir.exists()) dir.mkdirs()
-            val tmp = File(dir, "${targetFile.name}.tmp")
-            FileOutputStream(tmp).use { out ->
-                bitmap.compress(format, WEBP_QUALITY, out)
-            }
-            if (!tmp.renameTo(targetFile)) {
-                tmp.copyTo(targetFile, overwrite = true)
+            val tmp = File.createTempFile("art", ".tmp", dir)
+            try {
+                FileOutputStream(tmp).use { out -> check(bitmap.compress(format, WEBP_QUALITY, out)) }
+                tmp.renameTo(targetFile)
+            } finally {
                 tmp.delete()
             }
         }
     }
 
     private fun sanitizeFileName(raw: String): String =
-        raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        raw.replace(unsafeCharacters, "_")
 
     private fun extractPaletteFromBitmap(source: Bitmap): TilePalette {
         val sample = Bitmap.createScaledBitmap(source, 24, 24, true)
@@ -401,6 +392,7 @@ class AppArtworkStore(context: Context) {
         ((alpha and 0xFF) shl 24) or (argb and 0x00FFFFFF)
 
     companion object {
+        private val unsafeCharacters = Regex("[^A-Za-z0-9._-]")
         const val TILE_WIDTH = 320
         const val TILE_HEIGHT = 180
         private const val ICON_RENDER_PX = 128
@@ -422,7 +414,7 @@ class AppTileFetcher(
         val bmp = store.loadOrRenderTile(request)
         return ImageFetchResult(
             image = bmp.asImage(),
-            isSampled = true,
+            isSampled = false,
             dataSource = DataSource.DISK,
         )
     }
@@ -442,10 +434,11 @@ class AppHeroBackdropFetcher(
     private val store: AppArtworkStore,
 ) : Fetcher {
     override suspend fun fetch(): FetchResult {
+        delay(85L) // Coil memory hits bypass the fetcher. Skip intermediate D-pad stops.
         val bmp = store.loadOrRenderHeroBackdrop(request)
         return ImageFetchResult(
             image = bmp.asImage(),
-            isSampled = true,
+            isSampled = false,
             dataSource = DataSource.DISK,
         )
     }
@@ -454,4 +447,22 @@ class AppHeroBackdropFetcher(
         override fun create(data: AppHeroBackdropRequest, options: Options, imageLoader: ImageLoader): Fetcher =
             AppHeroBackdropFetcher(data, store)
     }
+}
+
+data class AppIconRequest(val tile: AppTileRequest)
+
+class AppIconKeyer : Keyer<AppIconRequest> {
+    override fun key(data: AppIconRequest, options: Options): String = "icon:${data.tile.stableKey}"
+}
+
+class AppIconFetcherFactory(private val store: AppArtworkStore) : Fetcher.Factory<AppIconRequest> {
+    override fun create(data: AppIconRequest, options: Options, imageLoader: ImageLoader): Fetcher =
+        Fetcher {
+            delay(85L)
+            ImageFetchResult(
+                image = store.loadIcon(data.tile).asImage(),
+                isSampled = false,
+                dataSource = DataSource.DISK,
+            )
+        }
 }
